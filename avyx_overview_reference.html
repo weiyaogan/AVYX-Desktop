@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#e9ece7">
+  <title>AVYX — Overview UI Reference</title>
+  <!--
+    AVYX Overview visual reference for Antigravity.
+    This is a design reference, not the production application.
+
+    IMPLEMENTATION NOTES:
+    - Implement this Overview page only in the first UI stage.
+    - Use the existing project architecture; do not replace frameworks or rewrite the app.
+    - Use real backend state when it exists. Until then, preserve the empty states shown here.
+    - Never invent incidents, counts, event IDs, dates, AI diagnoses, or fix recommendations.
+    - Keep the three-item navigation shell: Overview, Incidents, Investigation.
+      Only Overview is in scope for the first implementation stage.
+    - Do not add Settings in this stage.
+    - Reuse AuraOS's palette below, but keep AVYX's own product layout.
+  -->
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #e9ece7;
+      --sidebar: #dce3db;
+      --panel: #f2f4ef;
+      --card: #f5f6f2;
+      --card-bright: #f8faf6;
+      --border: #d7dfd6;
+      --border-soft: #e0e6dd;
+      --ink: #2e4037;
+      --ink-strong: #263a32;
+      --muted: #7d8d82;
+      --subtle: #929d92;
+      --sage: #496957;
+      --sage-dark: #3d5e46;
+      --sage-soft: #c9d7cc;
+      --sage-pale: #e6ede5;
+      --shadow: 0 14px 36px rgba(49, 70, 54, .055);
+      --radius-xl: 18px;
+      --radius-lg: 13px;
+      --radius-md: 10px;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-width: 320px;
+      min-height: 100vh;
+      padding: 22px;
+      color: var(--ink);
+      background: var(--page);
+      font-family: Inter, "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    button { font: inherit; }
+    .app-frame {
+      width: min(1440px, 100%);
+      min-height: min(900px, calc(100vh - 44px));
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 236px minmax(0, 1fr);
+      overflow: hidden;
+      border: 1px solid #cbd5cb;
+      border-radius: 22px;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+    }
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+      min-width: 0;
+      padding: 25px 16px 18px;
+      background: var(--sidebar);
+      border-right: 1px solid #d0d9cf;
+    }
+    .brand { display: flex; align-items: center; gap: 11px; padding: 0 7px; }
+    .brand-mark {
+      width: 41px; height: 41px; display: grid; place-items: center;
+      border-radius: 12px; color: #f4f6f1; background: var(--ink-strong);
+      box-shadow: 0 4px 10px rgba(38,58,50,.12);
+    }
+    .brand-mark svg { width: 23px; height: 23px; }
+    .brand-name { margin: 0; color: #17251f; font-size: 19px; line-height: 1; font-weight: 760; letter-spacing: -.045em; }
+    .brand-sub { margin: 5px 0 0; color: #778579; font-size: 9px; font-weight: 650; letter-spacing: .085em; text-transform: uppercase; }
+    .side-group-label {
+      margin: 0 9px 10px; color: #829187; font-size: 10px; font-weight: 750;
+      letter-spacing: .12em; text-transform: uppercase;
+    }
+    .nav { display: grid; gap: 5px; }
+    .nav-item {
+      width: 100%; min-height: 43px; display: flex; align-items: center; gap: 12px;
+      padding: 0 11px; border: 1px solid transparent; border-radius: 10px;
+      color: #52685a; background: transparent; text-align: left; font-size: 13px;
+      font-weight: 560; cursor: default;
+    }
+    .nav-item.active {
+      color: #263c31; background: var(--sage-soft); border-color: #bfd0c2;
+      font-weight: 700;
+    }
+    .nav-item svg { width: 17px; height: 17px; flex: 0 0 auto; stroke: currentColor; }
+    .side-spacer { flex: 1; min-height: 24px; }
+    .source-panel {
+      padding: 14px 12px; border: 1px solid #cbd6ca; border-radius: 12px;
+      background: rgba(248,250,246,.47);
+    }
+    .source-panel-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 13px; }
+    .source-panel-head span { color: #65786a; font-size: 10px; font-weight: 750; letter-spacing: .09em; text-transform: uppercase; }
+    .source-list { display: grid; gap: 12px; }
+    .source-row { display: flex; align-items: center; gap: 9px; }
+    .source-icon { width: 29px; height: 29px; display: grid; place-items: center; border-radius: 8px; color: var(--sage); background: #e8eee6; }
+    .source-icon svg { width: 15px; height: 15px; stroke: currentColor; }
+    .source-copy { min-width: 0; flex: 1; }
+    .source-name { display: block; color: #40554a; font-size: 11px; font-weight: 650; }
+    .source-state { display: block; margin-top: 3px; color: #929d92; font-size: 10px; }
+    .connection-dot { width: 7px; height: 7px; border-radius: 50%; background: #a2aaa0; }
+    .side-footer { display: flex; align-items: center; gap: 8px; padding: 0 8px; color: #718174; font-size: 10px; }
+    .side-footer svg { width: 14px; height: 14px; stroke: currentColor; }
+
+    .main { min-width: 0; padding: 28px 32px 30px; }
+    .main-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 25px; }
+    .breadcrumb { color: #89978c; font-size: 10px; font-weight: 750; letter-spacing: .11em; text-transform: uppercase; }
+    .connection-status {
+      display: inline-flex; align-items: center; gap: 8px; padding: 7px 11px;
+      border: 1px solid var(--border); border-radius: 999px; color: #778579;
+      background: #f8faf6; font-size: 10px; font-weight: 650; white-space: nowrap;
+    }
+    .connection-status .dot { width: 7px; height: 7px; border-radius: 50%; background: #a1aaa0; }
+    .page-heading { margin: 0 0 6px; color: var(--ink); font-size: clamp(27px, 3vw, 35px); line-height: 1.08; letter-spacing: -.055em; font-weight: 670; }
+    .page-description { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+
+    .hero {
+      position: relative; display: flex; align-items: center; justify-content: space-between;
+      gap: 26px; min-height: 190px; margin-top: 23px; padding: 27px 30px;
+      overflow: hidden; border-radius: var(--radius-xl); color: #f5f7f2;
+      background: #263a32;
+      box-shadow: 0 11px 23px rgba(38,58,50,.11);
+    }
+    .hero::after {
+      content: ""; position: absolute; width: 330px; height: 330px; right: -55px; top: -120px;
+      border: 1px solid rgba(221,234,220,.12); border-radius: 50%;
+      box-shadow: 0 0 0 28px rgba(221,234,220,.035), 0 0 0 58px rgba(221,234,220,.025), 0 0 0 92px rgba(221,234,220,.02);
+      pointer-events: none;
+    }
+    .hero-copy { position: relative; z-index: 1; max-width: 650px; }
+    .hero-eyebrow { margin: 0 0 12px; color: #bfd0c2; font-size: 10px; font-weight: 760; letter-spacing: .13em; text-transform: uppercase; }
+    .hero-title { margin: 0; color: #f5f7f2; font-size: clamp(21px, 2.2vw, 28px); line-height: 1.17; letter-spacing: -.04em; font-weight: 630; }
+    .hero-description { max-width: 530px; margin: 9px 0 18px; color: #d0dbd0; font-size: 12px; line-height: 1.6; }
+    .hero-foot { display: flex; flex-wrap: wrap; gap: 10px 19px; }
+    .hero-source { display: inline-flex; align-items: center; gap: 7px; color: #d7e1d6; font-size: 10px; }
+    .hero-source svg { width: 14px; height: 14px; stroke: #c4d4c4; }
+    .hero-art { position: relative; z-index: 1; width: 120px; height: 120px; flex: 0 0 auto; display: grid; place-items: center; margin-right: 25px; }
+    .radar-ring { position: absolute; inset: 0; border: 1px solid rgba(213,227,214,.25); border-radius: 50%; }
+    .radar-ring:nth-child(2) { inset: 16px; border-color: rgba(213,227,214,.34); }
+    .radar-ring:nth-child(3) { inset: 33px; border-color: rgba(213,227,214,.42); }
+    .radar-core { width: 16px; height: 16px; border-radius: 50%; background: #d6e4d8; box-shadow: 0 0 0 8px rgba(214,228,216,.10), 0 0 22px rgba(214,228,216,.24); }
+    .radar-sweep { position: absolute; width: 50px; height: 50px; right: 10px; top: 10px; border-top: 1px solid #b9d2bd; transform: rotate(42deg); transform-origin: 100% 0; opacity: .8; }
+
+    .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 17px; }
+    .metric {
+      min-width: 0; min-height: 119px; display: flex; flex-direction: column; justify-content: space-between;
+      padding: 17px 18px; border: 1px solid var(--border); border-radius: var(--radius-lg);
+      background: var(--card-bright);
+    }
+    .metric-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .metric-label { color: #778579; font-size: 11px; font-weight: 620; }
+    .metric-icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 9px; color: var(--sage); background: #e9efe8; }
+    .metric-icon svg { width: 16px; height: 16px; stroke: currentColor; }
+    .metric-value { margin-top: 8px; color: #344b3b; font-size: 30px; line-height: 1; font-weight: 650; letter-spacing: -.045em; }
+    .metric-note { margin-top: 6px; color: #9aa49a; font-size: 10px; }
+
+    .content-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(250px, .85fr); gap: 14px; margin-top: 17px; }
+    .section-card { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--card-bright); }
+    .section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 17px 18px 14px; }
+    .section-title { margin: 0; color: #344b3b; font-size: 13px; font-weight: 700; letter-spacing: -.01em; }
+    .section-kicker { color: #929d92; font-size: 9px; font-weight: 720; letter-spacing: .09em; text-transform: uppercase; }
+    .section-body { padding: 0 18px 18px; }
+    .empty-state { min-height: 156px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px 12px; border-top: 1px solid var(--border-soft); text-align: center; }
+    .empty-icon { width: 43px; height: 43px; display: grid; place-items: center; margin-bottom: 12px; border: 1px solid #dce5db; border-radius: 13px; color: #718574; background: #eff3ed; }
+    .empty-icon svg { width: 21px; height: 21px; stroke: currentColor; }
+    .empty-title { margin: 0; color: #465c4c; font-size: 12px; font-weight: 680; }
+    .empty-description { max-width: 270px; margin: 6px 0 0; color: #929d92; font-size: 10px; line-height: 1.55; }
+    .source-card .section-body { display: grid; gap: 9px; }
+    .source-tile { display: flex; align-items: center; gap: 10px; padding: 11px; border: 1px solid #e0e6dd; border-radius: 10px; background: #f5f6f2; }
+    .source-tile .source-icon { width: 33px; height: 33px; flex: 0 0 auto; }
+    .source-tile .source-name { font-size: 11px; }
+    .source-tile .source-state { font-size: 9px; }
+    .source-tile .connection-dot { margin-left: auto; }
+    .activity-card { margin-top: 14px; }
+    .activity-empty { min-height: 105px; display: flex; align-items: center; gap: 13px; padding: 17px 18px; border-top: 1px solid var(--border-soft); }
+    .activity-empty .empty-icon { width: 36px; height: 36px; margin: 0; flex: 0 0 auto; }
+    .activity-empty .empty-title { text-align: left; }
+    .activity-empty .empty-description { max-width: none; text-align: left; }
+    .footer-note { display: flex; align-items: center; gap: 8px; margin-top: 17px; padding: 0 2px; color: #849287; font-size: 10px; }
+    .footer-note svg { width: 14px; height: 14px; stroke: #6f8875; }
+
+    @media (max-width: 980px) {
+      body { padding: 12px; }
+      .app-frame { grid-template-columns: 205px minmax(0,1fr); min-height: calc(100vh - 24px); }
+      .main { padding: 24px 22px; }
+      .content-grid { grid-template-columns: minmax(0, 1fr); }
+      .source-card .section-body { grid-template-columns: repeat(2, minmax(0,1fr)); }
+    }
+    @media (max-width: 680px) {
+      body { padding: 0; }
+      .app-frame { min-height: 100vh; border: 0; border-radius: 0; grid-template-columns: 1fr; }
+      .sidebar { gap: 15px; padding: 13px 14px; border-right: 0; border-bottom: 1px solid #d0d9cf; }
+      .brand { padding: 0 3px; }
+      .sidebar > .side-group-label, .side-spacer, .source-panel, .side-footer { display: none; }
+      .nav { grid-template-columns: repeat(3, minmax(0,1fr)); gap: 4px; }
+      .nav-item { justify-content: center; gap: 6px; min-height: 39px; padding: 0 5px; font-size: 11px; }
+      .nav-item svg { width: 15px; height: 15px; }
+      .main { padding: 22px 16px 28px; }
+      .hero { min-height: 0; padding: 22px 20px; }
+      .hero-art { width: 74px; height: 74px; margin: 0; }
+      .hero-description { font-size: 11px; }
+      .metrics { gap: 8px; }
+      .metric { min-height: 105px; padding: 12px; }
+      .metric-label { font-size: 10px; }
+      .metric-value { font-size: 25px; }
+      .metric-icon { width: 26px; height: 26px; }
+      .source-card .section-body { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 390px) {
+      .hero-art { display: none; }
+      .metrics { grid-template-columns: 1fr; }
+      .metric { min-height: 82px; }
+      .main-top { align-items: flex-start; flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-frame" role="application" aria-label="AVYX overview design reference">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12h4l2.1-5.2L13 17l2.2-5H21"/>
+            <path d="M12 3.5a8.5 8.5 0 1 0 8.5 8.5" opacity=".4"/>
+          </svg>
+        </div>
+        <div>
+          <p class="brand-name">AVYX</p>
+          <p class="brand-sub">Computer health investigator</p>
+        </div>
+      </div>
+
+      <div>
+        <p class="side-group-label">Workspace</p>
+        <nav class="nav" aria-label="Main navigation">
+          <button class="nav-item active" type="button" aria-current="page">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/></svg>
+            Overview
+          </button>
+          <button class="nav-item" type="button" aria-disabled="true" title="Planned for a later UI stage">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 21 19H3L12 3Z"/><path d="M12 9v4m0 3h.01"/></svg>
+            Incidents
+          </button>
+          <button class="nav-item" type="button" aria-disabled="true" title="Planned for a later UI stage">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H5a2 2 0 0 0-2 2v4m12-6h4a2 2 0 0 1 2 2v4M3 15v4a2 2 0 0 0 2 2h4m12-6v4a2 2 0 0 1-2 2h-4"/><circle cx="12" cy="12" r="3"/><path d="M12 7v2m0 6v2m5-5h-2m-6 0H7"/></svg>
+            Investigation
+          </button>
+        </nav>
+      </div>
+
+      <div class="side-spacer"></div>
+
+      <section class="source-panel" aria-label="Event sources">
+        <div class="source-panel-head"><span>Event sources</span><span class="connection-dot" aria-label="Not connected"></span></div>
+        <div class="source-list">
+          <div class="source-row">
+            <div class="source-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 6.5h.01M11 6.5h.01"/></svg></div>
+            <div class="source-copy"><span class="source-name">Application</span><span class="source-state">Not connected</span></div>
+            <span class="connection-dot"></span>
+          </div>
+          <div class="source-row">
+            <div class="source-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg></div>
+            <div class="source-copy"><span class="source-name">System</span><span class="source-state">Not connected</span></div>
+            <span class="connection-dot"></span>
+          </div>
+        </div>
+      </section>
+
+      <div class="side-footer">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></svg>
+        Local-first monitoring
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="main-top">
+        <div class="breadcrumb">Workspace <span aria-hidden="true">/</span> Overview</div>
+        <div class="connection-status"><span class="dot"></span> Monitoring not connected</div>
+      </header>
+
+      <section aria-labelledby="page-title">
+        <h1 class="page-heading" id="page-title">Overview</h1>
+        <p class="page-description">Your computer's health, all in one place.</p>
+      </section>
+
+      <section class="hero" aria-label="Monitoring status">
+        <div class="hero-copy">
+          <p class="hero-eyebrow">Windows event monitoring</p>
+          <h2 class="hero-title">Monitoring hasn't started</h2>
+          <p class="hero-description">AVYX will watch the Windows Application and System event logs for significant errors once the monitoring engine is connected.</p>
+          <div class="hero-foot">
+            <span class="hero-source"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg> Application log</span>
+            <span class="hero-source"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg> System log</span>
+          </div>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <div class="radar-ring"></div><div class="radar-ring"></div><div class="radar-ring"></div>
+          <div class="radar-sweep"></div><div class="radar-core"></div>
+        </div>
+      </section>
+
+      <section class="metrics" aria-label="Incident summary">
+        <article class="metric">
+          <div class="metric-top"><span class="metric-label">Detected incidents</span><span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 21 19H3L12 3Z"/><path d="M12 9v4m0 3h.01"/></svg></span></div>
+          <div><div class="metric-value">—</div><div class="metric-note">Awaiting monitoring data</div></div>
+        </article>
+        <article class="metric">
+          <div class="metric-top"><span class="metric-label">Critical errors</span><span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 21 19H3L12 3Z"/><path d="M12 9v4m0 3h.01"/></svg></span></div>
+          <div><div class="metric-value">—</div><div class="metric-note">Awaiting monitoring data</div></div>
+        </article>
+        <article class="metric">
+          <div class="metric-top"><span class="metric-label">AI investigations</span><span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a7 7 0 0 0-4 12.7V19h8v-3.3A7 7 0 0 0 12 3Z"/><path d="M9 22h6m-3-19v3m-8 6h3m10 0h3m-3.7-5.7 2.1-2.1M8.6 9.3 6.5 7.2"/></svg></span></div>
+          <div><div class="metric-value">—</div><div class="metric-note">Awaiting incident analysis</div></div>
+        </article>
+      </section>
+
+      <section class="content-grid">
+        <article class="section-card">
+          <div class="section-head">
+            <h2 class="section-title">Recent incidents</h2>
+            <span class="section-kicker">Latest detections</span>
+          </div>
+          <div class="empty-state">
+            <div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 18.5z"/><path d="M8 8h8m-8 4h8m-8 4h4"/></svg></div>
+            <p class="empty-title">No incidents recorded</p>
+            <p class="empty-description">When Windows reports a significant error, AVYX will capture it and show it here.</p>
+          </div>
+        </article>
+
+        <article class="section-card source-card">
+          <div class="section-head">
+            <h2 class="section-title">Monitoring sources</h2>
+            <span class="section-kicker">Windows logs</span>
+          </div>
+          <div class="section-body">
+            <div class="source-tile">
+              <div class="source-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 6.5h.01M11 6.5h.01"/></svg></div>
+              <div class="source-copy"><span class="source-name">Application</span><span class="source-state">Not connected</span></div>
+              <span class="connection-dot"></span>
+            </div>
+            <div class="source-tile">
+              <div class="source-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg></div>
+              <div class="source-copy"><span class="source-name">System</span><span class="source-state">Not connected</span></div>
+              <span class="connection-dot"></span>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <article class="section-card activity-card">
+        <div class="section-head">
+          <h2 class="section-title">Investigation activity</h2>
+          <span class="section-kicker">AI analysis</span>
+        </div>
+        <div class="activity-empty">
+          <div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a7 7 0 0 0-4 12.7V19h8v-3.3A7 7 0 0 0 12 3Z"/><path d="M9 22h6m-3-19v3"/></svg></div>
+          <div><p class="empty-title">No investigations yet</p><p class="empty-description">AI investigation progress and completed reports will appear here after incidents are detected.</p></div>
+        </div>
+      </article>
+
+      <div class="footer-note">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></svg>
+        Diagnostic data stays local unless cloud AI analysis is explicitly enabled.
+      </div>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,388 @@
+import React from 'react';
+import {
+  EmptyDocIcon,
+  BulbIcon,
+  CausesIcon,
+  EvidenceIcon,
+  FixesIcon,
+  CautionShieldIcon,
+} from '../Icons';
+import { InvestigationReport, IncidentRecord } from '../../types/incidents';
+
+interface InvestigationPageProps {
+  currentReport?: InvestigationReport | null;
+  incidents?: IncidentRecord[];
+  selectedIncidentId?: string | null;
+  onSelectIncidentId?: (id: string) => void;
+}
+
+// Clean text from malformed markdown fences, excessive quotes, and unescaped sequences
+function formatDisplayContent(text?: string | null): string {
+  if (!text) return '';
+  return text
+    .replace(/^```[a-z]*\s*/i, '')
+    .replace(/\s*```$/, '')
+    .replace(/\\n/g, ' ')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
+export const InvestigationPage: React.FC<InvestigationPageProps> = ({
+  currentReport = null,
+  incidents = [],
+  selectedIncidentId,
+  onSelectIncidentId,
+}) => {
+  const activeIncident = incidents.find((i) => i.id === (selectedIncidentId || currentReport?.incidentId));
+
+  const isFailed = currentReport?.queueStatus === 'failed';
+  const isCompleted = currentReport?.queueStatus === 'completed';
+  const isPendingKey = currentReport?.queueStatus === 'pending_key';
+  const isInProgress = currentReport?.queueStatus === 'in_progress';
+
+  return (
+    <main className="main">
+      <section className="page-view" aria-labelledby="investigation-title">
+        <header className="page-top">
+          <div>
+            <div className="eyebrow">WORKSPACE / AI ANALYSIS</div>
+            <h1 id="investigation-title">Investigation</h1>
+            <p className="page-description">
+              Understand what may have caused an incident, what evidence supports the analysis, and what you can do next.
+            </p>
+          </div>
+          <div className="status-chip">
+            <span
+              className={`tiny-dot ${
+                isCompleted ? 'connected' : isFailed ? 'failed' : ''
+              }`}
+            />
+            {isCompleted
+              ? 'Investigation completed'
+              : isFailed
+              ? 'Investigation failed'
+              : isPendingKey
+              ? 'API key required'
+              : isInProgress
+              ? 'Analysis in progress'
+              : currentReport
+              ? currentReport.status
+              : 'Waiting for an incident'}
+          </div>
+        </header>
+
+        <div className="investigation-toolbar">
+          <div>
+            <div className="selection-label">Incident being investigated</div>
+            {incidents.length > 0 ? (
+              <select
+                className="incident-select-control"
+                value={selectedIncidentId || (currentReport ? currentReport.incidentId : incidents[0].id)}
+                onChange={(e) => onSelectIncidentId?.(e.target.value)}
+                aria-label="Select incident to investigate"
+              >
+                {incidents.map((inc) => (
+                  <option key={inc.id} value={inc.id}>
+                    {inc.eventName} ({inc.severity.toUpperCase()})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="select-mock">
+                <span>No incidents available yet</span>
+              </div>
+            )}
+          </div>
+          <div className="waiting-chip">
+            <span
+              className={`tiny-dot ${
+                isCompleted ? 'connected' : isFailed ? 'failed' : ''
+              }`}
+            />
+            {isCompleted
+              ? 'Analysis report active'
+              : isFailed
+              ? 'Investigation error logged'
+              : isPendingKey
+              ? 'Awaiting AI API key'
+              : isInProgress
+              ? 'AI analysis running'
+              : currentReport
+              ? 'Incident selected'
+              : 'No investigation selected'}
+          </div>
+        </div>
+
+        <section className="report-hero">
+          <div className="report-copy">
+            <div className="report-kicker">AI INVESTIGATION REPORT</div>
+            <h2>Make sense of every incident.</h2>
+            <p>
+              AVYX examines Windows event evidence and presents possible causes, confidence levels, supporting details, and recommended next steps using automated AI diagnostics.
+            </p>
+          </div>
+          <svg className="report-art" viewBox="0 0 280 220" aria-hidden="true">
+            <circle cx="166" cy="112" r="90" />
+            <circle cx="166" cy="112" r="70" />
+            <circle cx="166" cy="112" r="50" />
+            <circle cx="166" cy="112" r="30" />
+            <circle className="core" cx="166" cy="112" r="7" />
+            <path d="M178 12 223 57M24 177h45M215 185h42" />
+          </svg>
+        </section>
+
+        <div className="report-grid">
+          <section className="report-card" aria-label="Original incident details">
+            <div className="report-card-head">
+              <h3>Original incident</h3>
+              <span>WINDOWS EVENT</span>
+            </div>
+            <div className="report-card-body">
+              {currentReport ? (
+                <div className="original-incident-content">
+                  <h4 className="original-incident-title">
+                    {currentReport.incidentTitle || activeIncident?.eventName || currentReport.incidentId}
+                  </h4>
+                  <div className="detail-fields">
+                    <div className="field">
+                      <label>Event source</label>
+                      <span>{currentReport.source}</span>
+                    </div>
+                    <div className="field">
+                      <label>Event ID</label>
+                      <span>{currentReport.eventId}</span>
+                    </div>
+                    <div className="field">
+                      <label>Severity</label>
+                      <span>
+                        <span className={`badge severity-${currentReport.severity.toLowerCase()}`}>
+                          {currentReport.severity.toUpperCase()}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="field">
+                      <label>Recorded time</label>
+                      <span>
+                        {new Date(currentReport.recordedTime).toLocaleString()}
+                      </span>
+                    </div>
+                  </div>
+                  {currentReport.summary && (
+                    <div className="detail-section" style={{ marginTop: '12px' }}>
+                      <span className="section-label">Captured Summary</span>
+                      <div className="detail-message-box">
+                        {currentReport.summary}
+                      </div>
+                    </div>
+                  )}
+                  <div className="detail-section" style={{ marginTop: '8px' }}>
+                    <span className="section-label">Incident UID</span>
+                    <code className="detail-code">{currentReport.incidentId}</code>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="no-selection">
+                    <div className="empty-icon" aria-hidden="true">
+                      <EmptyDocIcon />
+                    </div>
+                    <div>
+                      <strong>No incident selected</strong>
+                      <p>The original Windows event and its details will be shown here.</p>
+                    </div>
+                  </div>
+                  <div className="detail-fields">
+                    <div className="field">
+                      <label>Event source</label>
+                      <span>—</span>
+                    </div>
+                    <div className="field">
+                      <label>Event ID</label>
+                      <span>—</span>
+                    </div>
+                    <div className="field">
+                      <label>Severity</label>
+                      <span>—</span>
+                    </div>
+                    <div className="field">
+                      <label>Recorded time</label>
+                      <span>—</span>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
+
+          <section className="report-card" aria-label="AI assessment status">
+            <div className="report-card-head">
+              <h3>AI assessment</h3>
+              <span>ANALYSIS STATUS</span>
+            </div>
+            <div className="report-card-body">
+              {currentReport ? (
+                <div className="assessment-content">
+                  {isCompleted ? (
+                    <div className="assessment-status-box completed">
+                      <div className="assessment-status-title">
+                        Investigation Completed
+                      </div>
+                      <div className="detail-fields" style={{ marginTop: '10px', marginBottom: '8px' }}>
+                        <div className="field">
+                          <label>AI Confidence</label>
+                          <span>
+                            <span className="badge ai-status-completed">
+                              {(currentReport.confidenceLevel || 'HIGH').toUpperCase()}
+                            </span>
+                          </span>
+                        </div>
+                        <div className="field">
+                          <label>Analysis Status</label>
+                          <span style={{ color: 'var(--text-bright, #fff)', fontWeight: 500 }}>
+                            Completed
+                          </span>
+                        </div>
+                      </div>
+                      <p className="assessment-guidance">
+                        Diagnostic report successfully formulated and stored in local database.
+                      </p>
+                    </div>
+                  ) : isFailed ? (
+                    <div className="assessment-status-box failed">
+                      <div className="assessment-status-title">
+                        AI Investigation Request Failed
+                      </div>
+                      <div className="assessment-error-detail">
+                        {currentReport.lastError || 'HTTP request error during AI analysis'}
+                      </div>
+                      <p className="assessment-guidance">
+                        The incident was successfully captured and logged by AVYX. However, the AI investigation request encountered an error. Verify your network connection and that the AI API key is configured.
+                      </p>
+                    </div>
+                  ) : isPendingKey ? (
+                    <div className="assessment-status-box pending">
+                      <div className="assessment-status-title">
+                        API Key Required
+                      </div>
+                      <p className="assessment-guidance">
+                        {currentReport.lastError ||
+                          'Configure an AI API key environment variable (such as AVYX_AI_API_KEY) to enable automated investigations.'}
+                      </p>
+                    </div>
+                  ) : isInProgress ? (
+                    <div className="assessment-status-box in_progress">
+                      <div className="assessment-status-title">
+                        AI Analysis In Progress
+                      </div>
+                      <p className="assessment-guidance">
+                        Evaluating event parameters and formulating diagnostic recommendations.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="assessment-status-box pending">
+                      <div className="assessment-status-title">
+                        Queued for Analysis
+                      </div>
+                      <p className="assessment-guidance">
+                        This incident is enqueued in SQLite and awaiting processing by the AI queue worker.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="analysis-state">
+                  <div className="empty-icon" aria-hidden="true">
+                    <BulbIcon />
+                  </div>
+                  <strong>AI analysis hasn't started</strong>
+                  <p>
+                    Once an incident is available, AVYX will queue it for investigation and show the resulting report here.
+                  </p>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+
+        <div className="report-sections">
+          <section className="report-section-card" aria-label="Possible causes">
+            <div className="section-heading">
+              <span className="mini-icon" aria-hidden="true">
+                <CausesIcon />
+              </span>
+              Possible causes
+            </div>
+            {currentReport && currentReport.possibleCauses.length > 0 ? (
+              <div style={{ marginTop: '14px' }}>
+                {currentReport.possibleCauses.map((c, i) => (
+                  <div key={i} className="cause-item">
+                    <span className="cause-title">{formatDisplayContent(c.title)}</span>
+                    <span className="badge ai-status-completed cause-badge">{formatDisplayContent(c.confidence)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="section-placeholder">
+                {isFailed
+                  ? 'AI analysis could not complete. Address the API error above to generate possible causes.'
+                  : 'Potential explanations and confidence levels will appear here after AI analysis.'}
+              </div>
+            )}
+          </section>
+
+          <section className="report-section-card" aria-label="Supporting evidence">
+            <div className="section-heading">
+              <span className="mini-icon" aria-hidden="true">
+                <EvidenceIcon />
+              </span>
+              Supporting evidence
+            </div>
+            {currentReport && currentReport.evidence.length > 0 ? (
+              <ul className="evidence-list">
+                {currentReport.evidence.map((ev, i) => (
+                  <li key={i}>{formatDisplayContent(ev)}</li>
+                ))}
+              </ul>
+            ) : (
+              <div className="section-placeholder">
+                {isFailed
+                  ? 'Evidence analysis unavailable due to API request failure.'
+                  : 'Relevant event details and evidence used by the AI will be listed here.'}
+              </div>
+            )}
+          </section>
+
+          <section className="report-section-card" aria-label="Recommended fixes">
+            <div className="section-heading">
+              <span className="mini-icon" aria-hidden="true">
+                <FixesIcon />
+              </span>
+              Recommended fixes
+            </div>
+            {currentReport && currentReport.recommendedFixes.length > 0 ? (
+              <ol className="fixes-list">
+                {currentReport.recommendedFixes.map((fix, i) => (
+                  <li key={i}>{formatDisplayContent(fix)}</li>
+                ))}
+              </ol>
+            ) : (
+              <div className="section-placeholder">
+                {isFailed
+                  ? 'Fix recommendations unavailable due to API request failure.'
+                  : 'Practical recommendations will appear here. AVYX will never apply repairs automatically.'}
+              </div>
+            )}
+          </section>
+        </div>
+
+        <div className="recommendation-note">
+          <CautionShieldIcon aria-hidden="true" />
+          <span>
+            AI findings are explanations and recommendations, not guaranteed diagnoses. AVYX never makes system changes or applies repairs automatically.
+          </span>
+        </div>
+      </section>
+    </main>
+  );
+};
