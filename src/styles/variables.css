@@ -1,7 +1,7 @@
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
 
-  /* AuraOS base colour system */
+  /* AuraOS base colour system - Light theme (default) */
   --color-page: #e9ece7;
   --color-sidebar: #dce3db;
   --color-panel: #f2f4ef;
@@ -18,10 +18,41 @@
   --color-soft-accent: #c9d7cc;
   --color-sage-pale: #e6ede5;
 
-  /* Status colours */
+  /* Status colours - Light */
   --color-status-offline: #a2aaa0;
   --color-status-connected: #407553;
   --color-status-warning: #9e7a2b;
+
+  /* Status text colours - Light */
+  --color-status-completed: #2e693d;
+  --color-status-failed: #9d2b2b;
+  --color-status-pending: #946714;
+  --color-status-in_progress: #946714;
+  --color-status-not_queued: #4b6253;
+  --color-status-pending_key: #c06316;
+
+  /* Assessment status box backgrounds - Light */
+  --color-assess-completed-bg: #f0f7f2;
+  --color-assess-completed-border: #d1e5d7;
+  --color-assess-failed-bg: #fcf1f0;
+  --color-assess-failed-border: #f6cfcc;
+  --color-assess-pending-bg: #fef9ed;
+  --color-assess-pending-border: #fae8c3;
+  --color-assess-in_progress-bg: #fef9ed;
+  --color-assess-in_progress-border: #fae8c3;
+  --color-assess-not_queued-bg: #f4f7f3;
+  --color-assess-not_queued-border: #dbe3da;
+
+  /* Cause/evidence backgrounds - Light */
+  --color-cause-bg: #f5f8f3;
+  --color-cause-border: #e2e8df;
+
+  /* Toggle switch - Light */
+  --color-toggle-bg-off: #e8efe9;
+  --color-toggle-border-off: #dce4da;
+  --color-toggle-bg-on: #496957;
+  --color-toggle-border-on: #3d5e46;
+  --color-toggle-thumb: #ffffff;
 
   /* Shadows and radiuses */
   --shadow-app: 0 14px 36px rgba(49, 70, 54, 0.055);
@@ -34,6 +65,69 @@
   --radius-sm: 8px;
   --radius-full: 9999px;
   --radius-frame: 22px;
+}
+
+/* Dark theme */
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* AuraOS base colour system - Dark theme */
+    --color-page: #1a1f1c;
+    --color-sidebar: #1f2622;
+    --color-panel: #222a26;
+    --color-card: #28312b;
+    --color-card-bright: #2e3a33;
+    --color-border: #3d4a41;
+    --color-border-soft: #45564a;
+    --color-ink: #e6ebe5;
+    --color-ink-strong: #f0f4f0;
+    --color-muted: #8a9a90;
+    --color-subtle: #6d7d70;
+    --color-primary-accent: #6ab083;
+    --color-primary-dark: #5aa073;
+    --color-soft-accent: #3a5a45;
+    --color-sage-pale: #2d4234;
+
+    /* Status colours - Dark */
+    --color-status-offline: #6d7d70;
+    --color-status-connected: #8fd4a8;
+    --color-status-warning: #e8c45e;
+
+    /* Status text colours - Dark */
+    --color-status-completed: #a8e6bc;
+    --color-status-failed: #f4a8a8;
+    --color-status-pending: #f0d87a;
+    --color-status-in_progress: #f0d87a;
+    --color-status-not_queued: #a8c8b8;
+    --color-status-pending_key: #f0b87a;
+
+    /* Assessment status box backgrounds - Dark */
+    --color-assess-completed-bg: #1e3a2a;
+    --color-assess-completed-border: #3a6b4a;
+    --color-assess-failed-bg: #3a1e1e;
+    --color-assess-failed-border: #6b3a3a;
+    --color-assess-pending-bg: #3a351e;
+    --color-assess-pending-border: #6b5c3a;
+    --color-assess-in_progress-bg: #3a351e;
+    --color-assess-in_progress-border: #6b5c3a;
+    --color-assess-not_queued-bg: #2a2f2b;
+    --color-assess-not_queued-border: #4a5a4a;
+
+    /* Cause/evidence backgrounds - Dark */
+    --color-cause-bg: #2d3a30;
+    --color-cause-border: #4a5a4a;
+
+    /* Toggle switch - Dark */
+    --color-toggle-bg-off: #3a4a3d;
+    --color-toggle-border-off: #4a5a4a;
+    --color-toggle-bg-on: #6ab083;
+    --color-toggle-border-on: #5aa073;
+    --color-toggle-thumb: #ffffff;
+
+    /* Shadows - Dark (subtler) */
+    --shadow-app: 0 14px 36px rgba(0, 0, 0, 0.25);
+    --shadow-hero: 0 11px 23px rgba(0, 0, 0, 0.3);
+    --shadow-brand: 0 4px 10px rgba(0, 0, 0, 0.35);
+  }
 }
 
 * {

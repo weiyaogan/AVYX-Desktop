@@ -1,20 +1,18 @@
+use crate::db;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
-use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;
 use tauri::{AppHandle, Emitter};
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
 use windows_sys::Win32::System::EventLog::{
-    EvtClose, EvtCreateBookmark, EvtRender, EvtSubscribe, EvtUpdateBookmark,
-    EvtOpenPublisherMetadata, EvtFormatMessage,
-    EVT_HANDLE, EVT_SUBSCRIBE_NOTIFY_ACTION,
-    EvtRenderBookmark, EvtRenderEventXml, EvtSubscribeActionDeliver,
-    EvtSubscribeStartAfterBookmark, EvtSubscribeToFutureEvents,
-    EvtSubscribeTolerateQueryErrors, EvtFormatMessageXml,
+    EVT_HANDLE, EVT_SUBSCRIBE_NOTIFY_ACTION, EvtClose, EvtCreateBookmark, EvtFormatMessage,
+    EvtFormatMessageXml, EvtOpenPublisherMetadata, EvtRender, EvtRenderBookmark, EvtRenderEventXml,
+    EvtSubscribe, EvtSubscribeActionDeliver, EvtSubscribeStartAfterBookmark,
+    EvtSubscribeToFutureEvents, EvtSubscribeTolerateQueryErrors, EvtUpdateBookmark,
 };
-use crate::db;
 
 // Cache for publisher metadata handles to avoid opening/closing DLLs on every event
 pub struct PublisherMetadataCache {
@@ -54,7 +52,9 @@ impl Drop for PublisherMetadataCache {
         let mut lock = self.handles.lock().unwrap_or_else(|e| e.into_inner());
         for (_, handle) in lock.drain() {
             if handle != 0 {
-                unsafe { EvtClose(handle); }
+                unsafe {
+                    EvtClose(handle);
+                }
             }
         }
     }
@@ -198,7 +198,10 @@ fn render_to_xml(handle: EVT_HANDLE, flag: u32) -> Option<String> {
             let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
             Some(String::from_utf16_lossy(&buffer[..len]))
         } else {
-            log::warn!("EvtRender rendering failed with error code: {}", GetLastError());
+            log::warn!(
+                "EvtRender rendering failed with error code: {}",
+                GetLastError()
+            );
             None
         }
     }
@@ -218,7 +221,9 @@ unsafe extern "system" fn subscription_callback(
             if ctx.bookmark_handle != 0 {
                 unsafe {
                     if EvtUpdateBookmark(ctx.bookmark_handle, event_handle) != 0 {
-                        if let Some(rendered_bm) = render_to_xml(ctx.bookmark_handle, EvtRenderBookmark) {
+                        if let Some(rendered_bm) =
+                            render_to_xml(ctx.bookmark_handle, EvtRenderBookmark)
+                        {
                             bm_xml = rendered_bm;
                         }
                     }
@@ -339,7 +344,8 @@ pub fn parse_event_xml(xml: &str, default_channel: &str) -> ParsedEvent {
 }
 
 pub fn start_monitoring(app_handle: AppHandle) -> Result<MonitorEngine, String> {
-    let (sender, receiver): (SyncSender<RawEventPayload>, Receiver<RawEventPayload>) = sync_channel(256);
+    let (sender, receiver): (SyncSender<RawEventPayload>, Receiver<RawEventPayload>) =
+        sync_channel(256);
 
     let worker_app = app_handle.clone();
     thread::spawn(move || {
@@ -384,7 +390,11 @@ pub fn start_monitoring(app_handle: AppHandle) -> Result<MonitorEngine, String> 
                 &payload.bookmark_xml,
             ) {
                 Ok(Some(incident_uid)) => {
-                    log::info!("Ingested incident: {} (Level {})", incident_uid, parsed.level);
+                    log::info!(
+                        "Ingested incident: {} (Level {})",
+                        incident_uid,
+                        parsed.level
+                    );
                     let _ = worker_app.emit("avyx://incident_detected", &incident_uid);
                 }
                 Ok(None) => {
@@ -447,18 +457,29 @@ pub fn start_monitoring(app_handle: AppHandle) -> Result<MonitorEngine, String> 
                 std::ptr::null_mut(),
                 chan_wide.as_ptr(),
                 query_wide.as_ptr(),
-                if flags == (EvtSubscribeStartAfterBookmark | EvtSubscribeTolerateQueryErrors) { bm_handle } else { 0 },
+                if flags == (EvtSubscribeStartAfterBookmark | EvtSubscribeTolerateQueryErrors) {
+                    bm_handle
+                } else {
+                    0
+                },
                 ctx_ptr,
                 Some(subscription_callback),
                 flags,
             );
 
             if sub != 0 {
-                log::info!("Successfully subscribed to Windows Event Log channel: {}", chan);
+                log::info!(
+                    "Successfully subscribed to Windows Event Log channel: {}",
+                    chan
+                );
                 subscription_handles.push(sub);
             } else {
                 let err = GetLastError();
-                log::warn!("Failed to subscribe to channel {} (error code {}). Channel may be inaccessible.", chan, err);
+                log::warn!(
+                    "Failed to subscribe to channel {} (error code {}). Channel may be inaccessible.",
+                    chan,
+                    err
+                );
             }
         }
 
@@ -476,12 +497,16 @@ impl Drop for MonitorEngine {
     fn drop(&mut self) {
         for handle in self.subscription_handles.drain(..) {
             if handle != 0 {
-                unsafe { EvtClose(handle); }
+                unsafe {
+                    EvtClose(handle);
+                }
             }
         }
         for ctx in &self.contexts {
             if ctx.bookmark_handle != 0 {
-                unsafe { EvtClose(ctx.bookmark_handle); }
+                unsafe {
+                    EvtClose(ctx.bookmark_handle);
+                }
             }
         }
     }
@@ -524,7 +549,10 @@ mod tests {
         assert_eq!(parsed.computer, "DESKTOP-TEST");
         assert_eq!(parsed.event_data.len(), 3);
         assert_eq!(parsed.event_data[0], "notepad.exe");
-        assert_eq!(parsed.message, Some("notepad.exe | 11.0.22000.1 | c0000005".to_string()));
+        assert_eq!(
+            parsed.message,
+            Some("notepad.exe | 11.0.22000.1 | c0000005".to_string())
+        );
     }
 
     #[test]

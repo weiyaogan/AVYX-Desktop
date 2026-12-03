@@ -1,7 +1,8 @@
-pub mod db;
-pub mod monitor;
 pub mod ai;
 pub mod commands;
+pub mod db;
+pub mod monitor;
+pub mod queue_tests;
 
 use std::sync::Mutex;
 use tauri::Manager;
@@ -21,6 +22,13 @@ pub fn run() {
             commands::get_incidents,
             commands::get_investigation_report,
             commands::trigger_investigation,
+            commands::get_nvidia_api_key_status,
+            commands::set_nvidia_api_key,
+            commands::delete_nvidia_api_key,
+            commands::test_nvidia_api_key,
+            commands::get_nvidia_model,
+            commands::get_auto_investigate,
+            commands::set_auto_investigate,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {

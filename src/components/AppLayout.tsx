@@ -2,9 +2,11 @@ import React, { ReactNode } from 'react';
 import { Sidebar } from './Sidebar';
 import { LogSourceStatus } from '../types/monitoring';
 
+type TabName = 'overview' | 'incidents' | 'investigation' | 'settings';
+
 interface AppLayoutProps {
-  currentTab: 'overview' | 'incidents' | 'investigation';
-  onTabChange?: (tab: 'overview' | 'incidents' | 'investigation') => void;
+  currentTab: TabName;
+  onTabChange?: (tab: TabName) => void;
   sources: LogSourceStatus[];
   children: ReactNode;
 }

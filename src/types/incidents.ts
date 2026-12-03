@@ -12,6 +12,21 @@ export interface IncidentRecord {
   investigationStatus?: string;
 }
 
+export interface PossibleCause {
+  title: string;
+  likelihood: 'high' | 'medium' | 'low';
+  explanation: string;
+}
+
+export interface RecommendedFix {
+  step: number;
+  title: string;
+  instruction: string;
+  requires_admin: boolean;
+  risk_level: 'low' | 'medium' | 'high';
+  rollback_steps?: string;
+}
+
 export interface InvestigationReport {
   incidentId: string;
   source: string;
@@ -20,11 +35,15 @@ export interface InvestigationReport {
   confidenceLevel?: string | null;
   recordedTime: string;
   status: string;
-  possibleCauses: Array<{ title: string; confidence: string }>;
+  possibleCauses: PossibleCause[];
   evidence: string[];
-  recommendedFixes: string[];
+  recommendedFixes: RecommendedFix[];
+  recommendationDisposition?: 'action_required' | 'monitor_only' | 'no_action_required' | 'more_information_required';
   queueStatus?: string;
   lastError?: string | null;
   incidentTitle?: string;
   summary?: string;
+  incidentSummary?: string;
+  confidenceReasoning?: string;
+  limitationsAndUncertainty?: string;
 }

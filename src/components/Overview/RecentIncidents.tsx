@@ -55,7 +55,7 @@ export const RecentIncidents: React.FC<RecentIncidentsProps> = ({
                   )}
                   {incident.investigationStatus && (
                     <span className={`badge ai-status-${incident.investigationStatus}`}>
-                      AI: {incident.investigationStatus}
+                      AI: {incident.investigationStatus === 'not_queued' ? 'On demand' : incident.investigationStatus === 'in_progress' ? 'Analyzing' : incident.investigationStatus}
                     </span>
                   )}
                 </div>

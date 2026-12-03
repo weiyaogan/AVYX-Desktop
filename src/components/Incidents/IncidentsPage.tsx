@@ -8,6 +8,7 @@ interface IncidentsPageProps {
   selectedIncidentId?: string | null;
   onSelectIncidentId?: (id: string) => void;
   onNavigateToInvestigation?: (id: string) => void;
+  onTriggerInvestigation?: (id: string) => Promise<void> | void;
 }
 
 export const IncidentsPage: React.FC<IncidentsPageProps> = ({
@@ -16,6 +17,7 @@ export const IncidentsPage: React.FC<IncidentsPageProps> = ({
   selectedIncidentId,
   onSelectIncidentId,
   onNavigateToInvestigation,
+  onTriggerInvestigation,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFilter, setSelectedFilter] = useState<SeverityFilter>('all');
@@ -226,9 +228,17 @@ export const IncidentsPage: React.FC<IncidentsPageProps> = ({
                   <div className="detail-meta-item">
                     <span className="meta-label">AI Status</span>
                     <span className={`meta-value ai-status-${selectedIncident.investigationStatus ?? 'pending'}`}>
-                      {selectedIncident.investigationStatus
-                        ? selectedIncident.investigationStatus.toUpperCase()
-                        : 'PENDING'}
+                      {selectedIncident.investigationStatus === 'not_queued'
+                        ? 'ON DEMAND'
+                        : selectedIncident.investigationStatus === 'in_progress'
+                        ? 'IN PROGRESS'
+                        : selectedIncident.investigationStatus === 'completed'
+                        ? 'INVESTIGATED'
+                        : selectedIncident.investigationStatus === 'failed'
+                        ? 'FAILED'
+                        : selectedIncident.investigationStatus === 'pending_key'
+                        ? 'KEY REQUIRED'
+                        : (selectedIncident.investigationStatus ?? 'PENDING').toUpperCase()}
                     </span>
                   </div>
                 </div>
@@ -248,6 +258,24 @@ export const IncidentsPage: React.FC<IncidentsPageProps> = ({
                 </div>
 
                 <div className="detail-actions">
+                  {selectedIncident.investigationStatus === 'not_queued' && (
+                    <button
+                      type="button"
+                      className="btn-trigger-ai-panel"
+                      onClick={() => onTriggerInvestigation?.(selectedIncident.id)}
+                    >
+                      Run AI Investigation
+                    </button>
+                  )}
+                  {selectedIncident.investigationStatus === 'failed' && (
+                    <button
+                      type="button"
+                      className="btn-trigger-ai-panel btn-retry"
+                      onClick={() => onTriggerInvestigation?.(selectedIncident.id)}
+                    >
+                      Retry AI Investigation
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn-investigate"

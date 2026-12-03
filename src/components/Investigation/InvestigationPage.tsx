@@ -14,6 +14,7 @@ interface InvestigationPageProps {
   incidents?: IncidentRecord[];
   selectedIncidentId?: string | null;
   onSelectIncidentId?: (id: string) => void;
+  onTriggerInvestigation?: (incidentId: string) => Promise<void> | void;
 }
 
 // Clean text from malformed markdown fences, excessive quotes, and unescaped sequences
@@ -33,13 +34,100 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
   incidents = [],
   selectedIncidentId,
   onSelectIncidentId,
+  onTriggerInvestigation,
 }) => {
+  const [isTriggering, setIsTriggering] = React.useState(false);
   const activeIncident = incidents.find((i) => i.id === (selectedIncidentId || currentReport?.incidentId));
 
   const isFailed = currentReport?.queueStatus === 'failed';
   const isCompleted = currentReport?.queueStatus === 'completed';
   const isPendingKey = currentReport?.queueStatus === 'pending_key';
   const isInProgress = currentReport?.queueStatus === 'in_progress';
+  const isNotQueued = currentReport?.queueStatus === 'not_queued';
+  const isPending = currentReport?.queueStatus === 'pending';
+
+  const handleTrigger = async () => {
+    const id = selectedIncidentId || currentReport?.incidentId;
+    if (!id || !onTriggerInvestigation) return;
+    setIsTriggering(true);
+    try {
+      await onTriggerInvestigation(id);
+    } finally {
+      setIsTriggering(false);
+    }
+  };
+
+  // Render recommended fixes section separately to avoid nested ternary complexity
+  const renderRecommendedFixes = () => {
+    if (!currentReport) return null;
+    const disposition = currentReport.recommendationDisposition || 'more_information_required';
+    if (currentReport.recommendedFixes.length > 0) {
+      return (
+        <ol className="fixes-list">
+          {currentReport.recommendedFixes.map((fix, i) => (
+            <li key={i}>
+              <strong>Step {fix.step}: {formatDisplayContent(fix.title)}</strong>
+              <br />
+              {formatDisplayContent(fix.instruction)}
+              {fix.rollback_steps && (
+                <>
+                  <br />
+                  <em>Rollback: {formatDisplayContent(fix.rollback_steps)}</em>
+                </>
+              )}
+              <div className="fix-meta">
+                <span className={`risk-badge risk-${fix.risk_level}`}>{fix.risk_level}</span>
+                {fix.requires_admin && <span className="admin-badge">Admin required</span>}
+              </div>
+            </li>
+          ))}
+        </ol>
+      );
+    } else {
+      // Show disposition-specific message based on recommendation_disposition
+      switch (disposition) {
+        case 'no_action_required':
+          return (
+            <div className="section-placeholder no-action-required">
+              <span className="placeholder-icon" aria-hidden="true">✓</span>
+              <span className="placeholder-text">
+                No action required. This incident does not require remediation based on the available evidence.
+              </span>
+            </div>
+          );
+        case 'monitor_only':
+          return (
+            <div className="section-placeholder monitor-only">
+              <span className="placeholder-icon" aria-hidden="true">👁</span>
+              <span className="placeholder-text">
+                Monitoring recommended. No immediate action required, but observe for recurrence or related events.
+              </span>
+            </div>
+          );
+        case 'more_information_required':
+          return (
+            <div className="section-placeholder more-info-required">
+              <span className="placeholder-icon" aria-hidden="true">?</span>
+              <span className="placeholder-text">
+                More information needed. The AI could not determine a definitive root cause or recommendation with the available evidence.
+              </span>
+            </div>
+          );
+        case 'action_required':
+        default:
+          // If action_required but no fixes (should not happen with valid data)
+          return (
+            <div className="section-placeholder action-required">
+              <span className="placeholder-icon" aria-hidden="true">!</span>
+              <span className="placeholder-text">
+                Action required but no specific recommendations available. Review the investigation details.
+              </span>
+            </div>
+          );
+      }
+    }
+    return null;
+  };
 
   return (
     <main className="main">
@@ -55,7 +143,7 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
           <div className="status-chip">
             <span
               className={`tiny-dot ${
-                isCompleted ? 'connected' : isFailed ? 'failed' : ''
+                isCompleted ? 'connected' : isFailed ? 'failed' : isInProgress ? 'in_progress' : ''
               }`}
             />
             {isCompleted
@@ -66,6 +154,10 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
               ? 'API key required'
               : isInProgress
               ? 'Analysis in progress'
+              : isNotQueued
+              ? 'Eligible on demand (Warning)'
+              : isPending
+              ? 'Queued for investigation'
               : currentReport
               ? currentReport.status
               : 'Waiting for an incident'}
@@ -97,7 +189,7 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
           <div className="waiting-chip">
             <span
               className={`tiny-dot ${
-                isCompleted ? 'connected' : isFailed ? 'failed' : ''
+                isCompleted ? 'connected' : isFailed ? 'failed' : isInProgress ? 'in_progress' : ''
               }`}
             />
             {isCompleted
@@ -108,6 +200,10 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
               ? 'Awaiting AI API key'
               : isInProgress
               ? 'AI analysis running'
+              : isNotQueued
+              ? 'Not queued (Warning event)'
+              : isPending
+              ? 'Queued for analysis'
               : currentReport
               ? 'Incident selected'
               : 'No investigation selected'}
@@ -239,7 +335,7 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
                         </div>
                         <div className="field">
                           <label>Analysis Status</label>
-                          <span style={{ color: 'var(--text-bright, #fff)', fontWeight: 500 }}>
+                          <span className="status-completed-text">
                             Completed
                           </span>
                         </div>
@@ -257,8 +353,18 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
                         {currentReport.lastError || 'HTTP request error during AI analysis'}
                       </div>
                       <p className="assessment-guidance">
-                        The incident was successfully captured and logged by AVYX. However, the AI investigation request encountered an error. Verify your network connection and that the AI API key is configured.
+                        The incident was successfully captured and logged by AVYX. However, the AI investigation request encountered an error. Verify your network connection and API key configuration.
                       </p>
+                      <div className="status-action-row" style={{ marginTop: '12px' }}>
+                        <button
+                          type="button"
+                          className="btn-trigger-ai btn-retry"
+                          onClick={handleTrigger}
+                          disabled={isTriggering}
+                        >
+                          {isTriggering ? 'Re-queuing...' : 'Retry AI Investigation →'}
+                        </button>
+                      </div>
                     </div>
                   ) : isPendingKey ? (
                     <div className="assessment-status-box pending">
@@ -267,7 +373,7 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
                       </div>
                       <p className="assessment-guidance">
                         {currentReport.lastError ||
-                          'Configure an AI API key environment variable (such as AVYX_AI_API_KEY) to enable automated investigations.'}
+                          'Configure an NVIDIA API key via Settings or the NVIDIA_API_KEY environment variable to enable automated investigations.'}
                       </p>
                     </div>
                   ) : isInProgress ? (
@@ -278,6 +384,25 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
                       <p className="assessment-guidance">
                         Evaluating event parameters and formulating diagnostic recommendations.
                       </p>
+                    </div>
+                  ) : isNotQueued ? (
+                    <div className="assessment-status-box not_queued">
+                      <div className="assessment-status-title">
+                        Investigation Not Queued (Warning Event)
+                      </div>
+                      <p className="assessment-guidance">
+                        Warning-level events are recorded in local history but are not automatically queued for AI investigation to conserve API quota and prioritize critical errors. You can run an on-demand AI investigation at any time.
+                      </p>
+                      <div className="status-action-row" style={{ marginTop: '12px' }}>
+                        <button
+                          type="button"
+                          className="btn-trigger-ai"
+                          onClick={handleTrigger}
+                          disabled={isTriggering}
+                        >
+                          {isTriggering ? 'Queuing Investigation...' : 'Run AI Investigation →'}
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <div className="assessment-status-box pending">
@@ -318,7 +443,7 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
                 {currentReport.possibleCauses.map((c, i) => (
                   <div key={i} className="cause-item">
                     <span className="cause-title">{formatDisplayContent(c.title)}</span>
-                    <span className="badge ai-status-completed cause-badge">{formatDisplayContent(c.confidence)}</span>
+                    <span className="badge ai-status-completed cause-badge">{formatDisplayContent(c.likelihood)}</span>
                   </div>
                 ))}
               </div>
@@ -360,18 +485,23 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
               </span>
               Recommended fixes
             </div>
-            {currentReport && currentReport.recommendedFixes.length > 0 ? (
-              <ol className="fixes-list">
-                {currentReport.recommendedFixes.map((fix, i) => (
-                  <li key={i}>{formatDisplayContent(fix)}</li>
-                ))}
-              </ol>
+            {currentReport ? (
+              <>
+                {renderRecommendedFixes()}
+                {currentReport.recommendedFixes.length === 0 && (
+                  <div className="section-placeholder">
+                    {isFailed
+                      ? 'Fix recommendations unavailable due to API request failure.'
+                      : 'Practical recommendations will appear here after AI analysis completes.'}
+                  </div>
+                )}
+              </>
             ) : (
               <div className="section-placeholder">
                 {isFailed
                   ? 'Fix recommendations unavailable due to API request failure.'
-                  : 'Practical recommendations will appear here. AVYX will never apply repairs automatically.'}
-              </div>
+                  : 'Practical recommendations will appear here after AI analysis completes.'}
+                </div>
             )}
           </section>
         </div>

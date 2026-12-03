@@ -7,12 +7,13 @@ import {
   ApplicationLogIcon,
   SystemLogIcon,
   ShieldCheckIcon,
+  SettingsIcon,
 } from './Icons';
 import { LogSourceStatus } from '../types/monitoring';
 
 interface SidebarProps {
   currentTab: string;
-  onTabChange?: (tab: 'overview' | 'incidents' | 'investigation') => void;
+  onTabChange?: (tab: 'overview' | 'incidents' | 'investigation' | 'settings') => void;
   sources: LogSourceStatus[];
 }
 
@@ -58,6 +59,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, sourc
           >
             <InvestigationIcon />
             <span>Investigation</span>
+          </button>
+          <button
+            className={`nav-item ${currentTab === 'settings' ? 'active' : ''}`}
+            type="button"
+            aria-current={currentTab === 'settings' ? 'page' : undefined}
+            onClick={() => onTabChange?.('settings')}
+          >
+            <SettingsIcon />
+            <span>Settings</span>
           </button>
         </nav>
       </div>

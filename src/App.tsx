@@ -5,6 +5,7 @@ import { AppLayout } from './components/AppLayout';
 import { OverviewPage } from './components/Overview/OverviewPage';
 import { IncidentsPage } from './components/Incidents/IncidentsPage';
 import { InvestigationPage } from './components/Investigation/InvestigationPage';
+import { SettingsPage } from './components/Settings/SettingsPage';
 import { MonitoringOverviewState } from './types/monitoring';
 import { IncidentRecord, InvestigationReport } from './types/incidents';
 import './styles/variables.css';
@@ -50,8 +51,10 @@ const initialOverviewState: MonitoringOverviewState = {
   investigationActivities: [],
 };
 
+type TabName = 'overview' | 'incidents' | 'investigation' | 'settings';
+
 export function App() {
-  const [currentTab, setCurrentTab] = useState<'overview' | 'incidents' | 'investigation'>('overview');
+  const [currentTab, setCurrentTab] = useState<TabName>('overview');
   const [overviewState, setOverviewState] = useState<MonitoringOverviewState>(initialOverviewState);
   const [incidentsList, setIncidentsList] = useState<IncidentRecord[]>([]);
   const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
@@ -91,6 +94,17 @@ export function App() {
     }
   }, []);
 
+  const handleTriggerInvestigation = useCallback(async (incidentId: string) => {
+    try {
+      await invoke('trigger_investigation', { incidentId });
+      fetchOverview();
+      fetchIncidents();
+      fetchReport(incidentId);
+    } catch (err) {
+      console.warn('Failed to trigger investigation:', err);
+    }
+  }, [fetchOverview, fetchIncidents, fetchReport]);
+
   useEffect(() => {
     fetchOverview();
     fetchIncidents();
@@ -107,6 +121,17 @@ export function App() {
     let unlistenIncident: (() => void) | undefined;
     let unlistenIngested: (() => void) | undefined;
     let unlistenInvestigation: (() => void) | undefined;
+    let unlistenStarted: (() => void) | undefined;
+    let unlistenFailed: (() => void) | undefined;
+    let unlistenEnqueued: (() => void) | undefined;
+
+    const refreshAll = () => {
+      fetchOverview();
+      fetchIncidents();
+      if (selectedIncidentId) {
+        fetchReport(selectedIncidentId);
+      }
+    };
 
     listen('avyx://incident_detected', () => {
       fetchOverview();
@@ -122,19 +147,36 @@ export function App() {
     }).catch(() => {});
 
     listen('avyx://investigation_completed', () => {
-      fetchOverview();
-      fetchIncidents();
-      if (selectedIncidentId) {
-        fetchReport(selectedIncidentId);
-      }
+      refreshAll();
     }).then((un) => {
       unlistenInvestigation = un;
+    }).catch(() => {});
+
+    listen('avyx://investigation_started', () => {
+      refreshAll();
+    }).then((un) => {
+      unlistenStarted = un;
+    }).catch(() => {});
+
+    listen('avyx://investigation_failed', () => {
+      refreshAll();
+    }).then((un) => {
+      unlistenFailed = un;
+    }).catch(() => {});
+
+    listen('avyx://investigation_enqueued', () => {
+      refreshAll();
+    }).then((un) => {
+      unlistenEnqueued = un;
     }).catch(() => {});
 
     return () => {
       if (unlistenIncident) unlistenIncident();
       if (unlistenIngested) unlistenIngested();
       if (unlistenInvestigation) unlistenInvestigation();
+      if (unlistenStarted) unlistenStarted();
+      if (unlistenFailed) unlistenFailed();
+      if (unlistenEnqueued) unlistenEnqueued();
     };
   }, [fetchOverview, fetchIncidents, fetchReport, selectedIncidentId]);
 
@@ -171,6 +213,7 @@ export function App() {
             setSelectedIncidentId(id);
             setCurrentTab('investigation');
           }}
+          onTriggerInvestigation={handleTriggerInvestigation}
         />
       )}
       {currentTab === 'investigation' && (
@@ -181,7 +224,11 @@ export function App() {
           onSelectIncidentId={(id) => {
             setSelectedIncidentId(id);
           }}
+          onTriggerInvestigation={handleTriggerInvestigation}
         />
+      )}
+      {currentTab === 'settings' && (
+        <SettingsPage />
       )}
     </AppLayout>
   );

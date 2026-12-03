@@ -510,46 +510,46 @@
 
 .badge.severity-error,
 .badge.severity-critical {
-  background: #fbeae8;
-  color: #b43b3b;
-  border: 1px solid #f5cfcc;
+  background: var(--color-assess-failed-bg);
+  color: var(--color-status-failed);
+  border: 1px solid var(--color-assess-failed-border);
 }
 
 .badge.severity-warning {
-  background: #fdf5e6;
-  color: #a0741c;
-  border: 1px solid #f7e6c4;
+  background: var(--color-assess-pending-bg);
+  color: var(--color-status-pending);
+  border: 1px solid var(--color-assess-pending-border);
 }
 
 .badge.severity-info {
-  background: #edf3ed;
-  color: #557560;
-  border: 1px solid #dbe6dc;
+  background: var(--color-assess-completed-bg);
+  color: var(--color-status-completed);
+  border: 1px solid var(--color-assess-completed-border);
 }
 
 .badge.ai-status-completed {
-  background: #eaf4ed;
-  color: #2e693d;
-  border: 1px solid #cce3d2;
+  background: var(--color-assess-completed-bg);
+  color: var(--color-status-completed);
+  border: 1px solid var(--color-assess-completed-border);
 }
 
 .badge.ai-status-failed {
-  background: #fbeae8;
-  color: #b43b3b;
-  border: 1px solid #f5cfcc;
+  background: var(--color-assess-failed-bg);
+  color: var(--color-status-failed);
+  border: 1px solid var(--color-assess-failed-border);
 }
 
 .badge.ai-status-pending,
 .badge.ai-status-in_progress {
-  background: #fef7e8;
-  color: #9c6c15;
-  border: 1px solid #f9e5be;
+  background: var(--color-assess-pending-bg);
+  color: var(--color-status-pending);
+  border: 1px solid var(--color-assess-pending-border);
 }
 
 .badge.ai-status-pending_key {
-  background: #f3f5f8;
-  color: #4f6b85;
-  border: 1px solid #d4dfe8;
+  background: var(--color-assess-pending-bg);
+  color: var(--color-status-pending_key);
+  border: 1px solid var(--color-assess-pending-border);
 }
 
 /* Activity Items in Overview */
