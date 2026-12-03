@@ -1,13 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
-import React from "react";
 import { InvestigationPage } from "./InvestigationPage";
 
 const mockReport = {
   incidentId: "inc_1",
   source: "Microsoft-Windows-DistributedCOM",
   eventId: "10016",
-  severity: "warning",
+  severity: "warning" as const,
   confidenceLevel: "high",
   confidenceReasoning: "DCOM 10016 is likely benign",
   recordedTime: "2026-11-29T10:00:00Z",
@@ -15,7 +14,7 @@ const mockReport = {
   possibleCauses: [
     {
       title: "Benign DCOM activation",
-      likelihood: "high",
+      likelihood: "high" as const,
       explanation: "Component activation fallback",
     },
   ],
@@ -27,14 +26,13 @@ const mockReport = {
   incidentTitle: "DistributedCOM (Event ID 10016)",
   summary: "DCOM activation attempt fell back to alternate method",
   incidentSummary: "DCOM 10016 is likely benign platform behavior",
-  confidenceReasoning: "Event is likely benign",
   limitationsAndUncertainty: "Limited context available",
 };
 
 const mockIncidents = [
   {
     id: "inc_1",
-    severity: "warning",
+    severity: "warning" as const,
     eventName: "DistributedCOM",
     source: "Microsoft-Windows-DistributedCOM",
     eventId: 10016,

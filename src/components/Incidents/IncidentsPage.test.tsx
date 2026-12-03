@@ -1,12 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
-import React from "react";
 import { IncidentsPage } from "./IncidentsPage";
 
 const mockIncidents = [
   {
     id: "inc_1",
-    severity: "critical",
+    severity: "critical" as const,
     eventName: "Application Error",
     source: "Application Error",
     eventId: 1000,
@@ -17,7 +16,7 @@ const mockIncidents = [
   },
   {
     id: "inc_2",
-    severity: "error",
+    severity: "error" as const,
     eventName: "Service Control Manager",
     source: "Service Control Manager",
     eventId: 7034,
@@ -28,7 +27,7 @@ const mockIncidents = [
   },
   {
     id: "inc_3",
-    severity: "warning",
+    severity: "warning" as const,
     eventName: "DistributedCOM",
     source: "Microsoft-Windows-DistributedCOM",
     eventId: 10016,
