@@ -21,10 +21,12 @@ serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-log = "2"
+tauri-plugin-single-instance = { version = "2", features = [] }
 chrono = { version = "0.4", features = ["serde"] }
 quick-xml = "0.42"
 rusqlite = { version = "0.32", features = ["bundled"] }
-reqwest = { version = "0.12", features = ["json", "blocking"] }
+reqwest = { version = "0.12", features = ["json"] }
+tokio = { version = "1", features = ["time", "macros"] }
 windows-sys = { version = "0.59", features = [
     "Win32_System_EventLog",
     "Win32_Foundation",
@@ -34,6 +36,11 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security_Credentials",
 ] }
 
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dev-dependencies]
 tempfile = "3"
 pollster = "0.3"
+mockito = "1.1"

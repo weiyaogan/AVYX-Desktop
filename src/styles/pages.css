@@ -1048,6 +1048,14 @@
   background: #7f2b2b;
 }
 
+.btn-trigger-ai.btn-cancel {
+  background: #b45309;
+}
+
+.btn-trigger-ai.btn-cancel:hover:not(:disabled) {
+  background: #92400e;
+}
+
 /* Investigation Page Detailed Styles */
 .original-incident-content {
   display: flex;

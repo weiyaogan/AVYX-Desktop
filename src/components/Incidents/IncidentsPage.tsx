@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { SearchIcon, EmptyDocIcon, SelectIncidentIcon, ClockWaitIcon } from '../Icons';
 import { SeverityFilter, IncidentRecord } from '../../types/incidents';
 
@@ -20,26 +20,36 @@ export const IncidentsPage: React.FC<IncidentsPageProps> = ({
   onTriggerInvestigation,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [selectedFilter, setSelectedFilter] = useState<SeverityFilter>('all');
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
 
-  // Filter logic
-  const filteredIncidents = incidents.filter((incident) => {
-    if (selectedFilter === 'critical' && incident.severity !== 'critical') return false;
-    if (selectedFilter === 'errors' && incident.severity !== 'error') return false;
-    if (selectedFilter === 'warnings' && incident.severity !== 'warning') return false;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const matchName = incident.eventName.toLowerCase().includes(q);
-      const matchSource = incident.source.toLowerCase().includes(q);
-      const matchId = incident.eventId ? incident.eventId.toString().includes(q) : false;
-      return matchName || matchSource || matchId;
-    }
-    return true;
-  });
+  // Debounce search input to avoid re-rendering on every keystroke
+  useEffect(() => {
+    const timeoutId = setTimeout(() => setDebouncedSearchQuery(searchQuery), 300);
+    return () => clearTimeout(timeoutId);
+  }, [searchQuery]);
 
-  const activeId = selectedIncidentId || localSelectedId || (filteredIncidents.length > 0 ? filteredIncidents[0].id : null);
-  const selectedIncident = incidents.find((i) => i.id === activeId) || (filteredIncidents.length > 0 ? filteredIncidents[0] : null);
+  // Filter logic
+  const filteredIncidents = incidents
+    .filter((incident) => {
+      if (selectedFilter === 'critical' && incident.severity !== 'critical') return false;
+      if (selectedFilter === 'errors' && incident.severity !== 'error') return false;
+      if (selectedFilter === 'warnings' && incident.severity !== 'warning') return false;
+      if (debouncedSearchQuery.trim()) {
+        const q = debouncedSearchQuery.toLowerCase();
+        const matchName = incident.eventName.toLowerCase().includes(q);
+        const matchSource = incident.source.toLowerCase().includes(q);
+        const matchId = incident.eventId ? incident.eventId.toString().includes(q) : false;
+        return matchName || matchSource || matchId;
+      }
+      return true;
+    })
+    // Sort newest first by detectedAt
+    .sort((a, b) => new Date(b.detectedAt).getTime() - new Date(a.detectedAt).getTime());
+
+  const activeId = selectedIncidentId ?? localSelectedId ?? null;
+  const selectedIncident = incidents.find((i) => i.id === activeId);
 
   const handleSelect = (incident: IncidentRecord) => {
     setLocalSelectedId(incident.id);

@@ -94,4 +94,96 @@ describe("SettingsPage", () => {
     const modelElements = screen.getAllByText("nvidia/nemotron-3.5-lightning-30b-a3b");
     expect(modelElements.length).toBeGreaterThan(0);
   });
+
+  // ---- Test API Key flow tests ----
+
+  it("disables Test API Key button when no key configured", () => {
+    render(<SettingsPage />);
+    expect(screen.getByText("Test API Key")).toBeDisabled();
+  });
+
+  it("shows success message when test API key succeeds", async () => {
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_nvidia_api_key_status") {
+        return Promise.resolve({ has_key: true, source: "credential_manager" });
+      }
+      if (cmd === "get_nvidia_model") {
+        return Promise.resolve("nvidia/nemotron-3.5-lightning-30b-a3b");
+      }
+      if (cmd === "get_auto_investigate") {
+        return Promise.resolve({ enabled: true });
+      }
+      if (cmd === "test_nvidia_api_key") {
+        return Promise.resolve({ success: true, message: "Key is valid" });
+      }
+      return Promise.reject(new Error(`Unknown command: ${cmd}`));
+    });
+    render(<SettingsPage />);
+    // Wait for status to load so the Test button becomes enabled
+    await waitFor(() => {
+      expect(screen.getByText("Test API Key")).not.toBeDisabled();
+    });
+    fireEvent.click(screen.getByText("Test API Key"));
+    await waitFor(() => {
+      expect(screen.getByText("Key is valid")).toBeInTheDocument();
+    });
+  });
+
+  it("shows error message when test API key fails", async () => {
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_nvidia_api_key_status") {
+        return Promise.resolve({ has_key: true, source: "credential_manager" });
+      }
+      if (cmd === "get_nvidia_model") {
+        return Promise.resolve("nvidia/nemotron-3.5-lightning-30b-a3b");
+      }
+      if (cmd === "get_auto_investigate") {
+        return Promise.resolve({ enabled: true });
+      }
+      if (cmd === "test_nvidia_api_key") {
+        return Promise.resolve({ success: false, message: "Invalid API key" });
+      }
+      return Promise.reject(new Error(`Unknown command: ${cmd}`));
+    });
+    render(<SettingsPage />);
+    await waitFor(() => {
+      expect(screen.getByText("Test API Key")).not.toBeDisabled();
+    });
+    fireEvent.click(screen.getByText("Test API Key"));
+    await waitFor(() => {
+      expect(screen.getByText("Invalid API key")).toBeInTheDocument();
+    });
+  });
+
+  it("shows Testing... state while test is in progress", async () => {
+    let resolveTest: ((value: unknown) => void) | null = null;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_nvidia_api_key_status") {
+        return Promise.resolve({ has_key: true, source: "credential_manager" });
+      }
+      if (cmd === "get_nvidia_model") {
+        return Promise.resolve("nvidia/nemotron-3.5-lightning-30b-a3b");
+      }
+      if (cmd === "get_auto_investigate") {
+        return Promise.resolve({ enabled: true });
+      }
+      if (cmd === "test_nvidia_api_key") {
+        return new Promise((resolve) => {
+          resolveTest = resolve;
+        });
+      }
+      return Promise.reject(new Error(`Unknown command: ${cmd}`));
+    });
+    render(<SettingsPage />);
+    await waitFor(() => {
+      expect(screen.getByText("Test API Key")).not.toBeDisabled();
+    });
+    fireEvent.click(screen.getByText("Test API Key"));
+    expect(screen.getByText("Testing...")).toBeInTheDocument();
+    resolveTest!(undefined);
+    resolveTest = null;
+    await waitFor(() => {
+      expect(screen.queryByText("Testing...")).not.toBeInTheDocument();
+    });
+  });
 });

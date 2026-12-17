@@ -173,4 +173,123 @@ describe("IncidentsPage", () => {
     fireEvent.click(runButton);
     expect(mockOnTriggerInvestigation).toHaveBeenCalledWith("inc_3");
   });
+
+  // Regression tests for AVYX-INVESTIGATION-NAVIGATION-FIX-36
+  // Verify that clicking View AI Investigation navigates to the correct incident,
+  // not always the first one.
+
+  it("opens the second incident when View AI Investigation is clicked on the second incident", () => {
+    render(
+      <IncidentsPage
+        incidents={mockIncidents}
+        isMonitoringConnected={true}
+        onSelectIncidentId={mockOnSelectIncident}
+        onNavigateToInvestigation={mockOnNavigateToInvestigation}
+        onTriggerInvestigation={mockOnTriggerInvestigation}
+      />,
+    );
+    // Click on the second incident row (Service Control Manager / inc_2)
+    const serviceRows = screen.getAllByText("Service Control Manager");
+    fireEvent.click(serviceRows[0]);
+    // Then click View AI Investigation
+    const viewButton = screen.getByRole("button", { name: "View AI Investigation →" });
+    fireEvent.click(viewButton);
+    expect(mockOnNavigateToInvestigation).toHaveBeenCalledWith("inc_2");
+  });
+
+  it("opens the third incident when View AI Investigation is clicked on the third incident", () => {
+    render(
+      <IncidentsPage
+        incidents={mockIncidents}
+        isMonitoringConnected={true}
+        onSelectIncidentId={mockOnSelectIncident}
+        onNavigateToInvestigation={mockOnNavigateToInvestigation}
+        onTriggerInvestigation={mockOnTriggerInvestigation}
+      />,
+    );
+    // Click on the third incident row (DistributedCOM / inc_3)
+    const dcomRows = screen.getAllByText("DistributedCOM");
+    fireEvent.click(dcomRows[0]);
+    // Then click View AI Investigation
+    const viewButton = screen.getByRole("button", { name: "View AI Investigation →" });
+    fireEvent.click(viewButton);
+    expect(mockOnNavigateToInvestigation).toHaveBeenCalledWith("inc_3");
+  });
+
+  it("opens the first incident when View AI Investigation is clicked on the first incident", () => {
+    render(
+      <IncidentsPage
+        incidents={mockIncidents}
+        isMonitoringConnected={true}
+        onSelectIncidentId={mockOnSelectIncident}
+        onNavigateToInvestigation={mockOnNavigateToInvestigation}
+        onTriggerInvestigation={mockOnTriggerInvestigation}
+      />,
+    );
+    // Click on the first incident row (Application Error / inc_1)
+    const appErrorRows = screen.getAllByText("Application Error");
+    fireEvent.click(appErrorRows[0]);
+    // Then click View AI Investigation
+    const viewButton = screen.getByRole("button", { name: "View AI Investigation →" });
+    fireEvent.click(viewButton);
+    expect(mockOnNavigateToInvestigation).toHaveBeenCalledWith("inc_1");
+  });
+
+  it("preserves the selected incident when filtering the list", () => {
+    render(
+      <IncidentsPage
+        incidents={mockIncidents}
+        isMonitoringConnected={true}
+        onSelectIncidentId={mockOnSelectIncident}
+        onNavigateToInvestigation={mockOnNavigateToInvestigation}
+        onTriggerInvestigation={mockOnTriggerInvestigation}
+      />,
+    );
+    // First select the second incident (Service Control Manager / inc_2)
+    const serviceRows = screen.getAllByText("Service Control Manager");
+    fireEvent.click(serviceRows[0]);
+    expect(mockOnSelectIncident).toHaveBeenCalledWith("inc_2");
+
+    // Now apply the "Warnings" filter - this filters out inc_2 (error) but
+    // the selected incident should still be inc_2
+    const warningsButton = screen.getByRole("button", { name: "Warnings" });
+    fireEvent.click(warningsButton);
+
+    // Click View AI Investigation - should still use inc_2, not fall back to first visible
+    const viewButton = screen.getByRole("button", { name: "View AI Investigation →" });
+    fireEvent.click(viewButton);
+    expect(mockOnNavigateToInvestigation).toHaveBeenCalledWith("inc_2");
+  });
+
+  it("displays the correct incident UID in the details panel matching the selected incident", () => {
+    render(
+      <IncidentsPage
+        incidents={mockIncidents}
+        isMonitoringConnected={true}
+        onSelectIncidentId={mockOnSelectIncident}
+        onNavigateToInvestigation={mockOnNavigateToInvestigation}
+        onTriggerInvestigation={mockOnTriggerInvestigation}
+      />,
+    );
+    // Click on the third incident
+    const dcomRows = screen.getAllByText("DistributedCOM");
+    fireEvent.click(dcomRows[0]);
+    // The details panel should show inc_3's UID
+    expect(screen.getByText("inc_3")).toBeInTheDocument();
+  });
+
+  it("handles missing investigation data gracefully", () => {
+    render(
+      <IncidentsPage
+        incidents={[]}
+        isMonitoringConnected={true}
+        onSelectIncidentId={mockOnSelectIncident}
+        onNavigateToInvestigation={mockOnNavigateToInvestigation}
+        onTriggerInvestigation={mockOnTriggerInvestigation}
+      />,
+    );
+    // No incidents - should show empty state, no View AI Investigation button
+    expect(screen.getByText("No incidents recorded")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "View AI Investigation →" })).not.toBeInTheDocument();
+  });
 });

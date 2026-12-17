@@ -349,8 +349,7 @@ export const SettingsPage: React.FC = () => {
                   Default: <code>nvidia/nemotron-3.5-lightning-30b-a3b</code>
                 </p>
                 <p className="model-note">
-                  Fallback models (in order): <code>nvidia/nemotron-3-ultra-550b-a55b</code>,
-                  <code>meta/llama-3.1-70b-instruct</code>
+                  Fallback models (in order): <code>nvidia/nemotron-3-ultra-550b-a55b</code>
                 </p>
               </div>
             </div>

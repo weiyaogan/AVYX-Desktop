@@ -15,6 +15,8 @@ interface InvestigationPageProps {
   selectedIncidentId?: string | null;
   onSelectIncidentId?: (id: string) => void;
   onTriggerInvestigation?: (incidentId: string) => Promise<void> | void;
+  onCancelInvestigation?: (incidentId: string) => Promise<void> | void;
+  isLoading?: boolean;
 }
 
 // Clean text from malformed markdown fences, excessive quotes, and unescaped sequences
@@ -23,9 +25,10 @@ function formatDisplayContent(text?: string | null): string {
   return text
     .replace(/^```[a-z]*\s*/i, '')
     .replace(/\s*```$/, '')
+    // Unescape double backslash first, so \\n and \\" are not mangled
+    .replace(/\\\\/g, '\\')
     .replace(/\\n/g, ' ')
     .replace(/\\"/g, '"')
-    .replace(/\\\\/g, '\\')
     .trim();
 }
 
@@ -35,9 +38,13 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
   selectedIncidentId,
   onSelectIncidentId,
   onTriggerInvestigation,
+  onCancelInvestigation,
+  isLoading = false,
 }) => {
   const [isTriggering, setIsTriggering] = React.useState(false);
-  const activeIncident = incidents.find((i) => i.id === (selectedIncidentId || currentReport?.incidentId));
+  const activeIncident = selectedIncidentId
+    ? incidents.find((i) => i.id === selectedIncidentId)
+    : incidents.find((i) => i.id === currentReport?.incidentId);
 
   const isFailed = currentReport?.queueStatus === 'failed';
   const isCompleted = currentReport?.queueStatus === 'completed';
@@ -45,6 +52,7 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
   const isInProgress = currentReport?.queueStatus === 'in_progress';
   const isNotQueued = currentReport?.queueStatus === 'not_queued';
   const isPending = currentReport?.queueStatus === 'pending';
+  const isCancelled = currentReport?.queueStatus === 'cancelled';
 
   const handleTrigger = async () => {
     const id = selectedIncidentId || currentReport?.incidentId;
@@ -52,6 +60,17 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
     setIsTriggering(true);
     try {
       await onTriggerInvestigation(id);
+    } finally {
+      setIsTriggering(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    const id = selectedIncidentId || currentReport?.incidentId;
+    if (!id || !onCancelInvestigation) return;
+    setIsTriggering(true);
+    try {
+      await onCancelInvestigation(id);
     } finally {
       setIsTriggering(false);
     }
@@ -150,6 +169,8 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
               ? 'Investigation completed'
               : isFailed
               ? 'Investigation failed'
+              : isCancelled
+              ? 'Investigation cancelled'
               : isPendingKey
               ? 'API key required'
               : isInProgress
@@ -196,6 +217,8 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
               ? 'Analysis report active'
               : isFailed
               ? 'Investigation error logged'
+              : isCancelled
+              ? 'Investigation cancelled'
               : isPendingKey
               ? 'Awaiting AI API key'
               : isInProgress
@@ -235,79 +258,79 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
               <span>WINDOWS EVENT</span>
             </div>
             <div className="report-card-body">
-              {currentReport ? (
-                <div className="original-incident-content">
-                  <h4 className="original-incident-title">
-                    {currentReport.incidentTitle || activeIncident?.eventName || currentReport.incidentId}
-                  </h4>
-                  <div className="detail-fields">
-                    <div className="field">
-                      <label>Event source</label>
-                      <span>{currentReport.source}</span>
-                    </div>
-                    <div className="field">
-                      <label>Event ID</label>
-                      <span>{currentReport.eventId}</span>
-                    </div>
-                    <div className="field">
-                      <label>Severity</label>
-                      <span>
-                        <span className={`badge severity-${currentReport.severity.toLowerCase()}`}>
-                          {currentReport.severity.toUpperCase()}
-                        </span>
-                      </span>
-                    </div>
-                    <div className="field">
-                      <label>Recorded time</label>
-                      <span>
-                        {new Date(currentReport.recordedTime).toLocaleString()}
-                      </span>
-                    </div>
-                  </div>
-                  {currentReport.summary && (
-                    <div className="detail-section" style={{ marginTop: '12px' }}>
-                      <span className="section-label">Captured Summary</span>
-                      <div className="detail-message-box">
-                        {currentReport.summary}
+                  {currentReport ? (
+                    <div className="original-incident-content">
+                      <h4 className="original-incident-title">
+                        {currentReport.incidentTitle || activeIncident?.eventName || currentReport.incidentId || 'Unknown Incident'}
+                      </h4>
+                      <div className="detail-fields">
+                        <div className="field">
+                          <label>Event source</label>
+                          <span>{currentReport.source}</span>
+                        </div>
+                        <div className="field">
+                          <label>Event ID</label>
+                          <span>{currentReport.eventId}</span>
+                        </div>
+                        <div className="field">
+                          <label>Severity</label>
+                          <span>
+                            <span className={`badge severity-${currentReport.severity.toLowerCase()}`}>
+                              {currentReport.severity.toUpperCase()}
+                            </span>
+                          </span>
+                        </div>
+                        <div className="field">
+                          <label>Recorded time</label>
+                          <span>
+                            {new Date(currentReport.recordedTime).toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                      {currentReport.summary && (
+                        <div className="detail-section" style={{ marginTop: '12px' }}>
+                          <span className="section-label">Captured Summary</span>
+                          <div className="detail-message-box">
+                            {currentReport.summary}
+                          </div>
+                        </div>
+                      )}
+                      <div className="detail-section" style={{ marginTop: '8px' }}>
+                        <span className="section-label">Incident UID</span>
+                        <code className="detail-code">{currentReport.incidentId}</code>
                       </div>
                     </div>
+                  ) : (
+                    <>
+                      <div className="no-selection">
+                        <div className="empty-icon" aria-hidden="true">
+                          <EmptyDocIcon />
+                        </div>
+                        <div>
+                          <strong>No incident selected</strong>
+                          <p>The original Windows event and its details will be shown here.</p>
+                        </div>
+                      </div>
+                      <div className="detail-fields">
+                        <div className="field">
+                          <label>Event source</label>
+                          <span>—</span>
+                        </div>
+                        <div className="field">
+                          <label>Event ID</label>
+                          <span>—</span>
+                        </div>
+                        <div className="field">
+                          <label>Severity</label>
+                          <span>—</span>
+                        </div>
+                        <div className="field">
+                          <label>Recorded time</label>
+                          <span>—</span>
+                        </div>
+                      </div>
+                    </>
                   )}
-                  <div className="detail-section" style={{ marginTop: '8px' }}>
-                    <span className="section-label">Incident UID</span>
-                    <code className="detail-code">{currentReport.incidentId}</code>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="no-selection">
-                    <div className="empty-icon" aria-hidden="true">
-                      <EmptyDocIcon />
-                    </div>
-                    <div>
-                      <strong>No incident selected</strong>
-                      <p>The original Windows event and its details will be shown here.</p>
-                    </div>
-                  </div>
-                  <div className="detail-fields">
-                    <div className="field">
-                      <label>Event source</label>
-                      <span>—</span>
-                    </div>
-                    <div className="field">
-                      <label>Event ID</label>
-                      <span>—</span>
-                    </div>
-                    <div className="field">
-                      <label>Severity</label>
-                      <span>—</span>
-                    </div>
-                    <div className="field">
-                      <label>Recorded time</label>
-                      <span>—</span>
-                    </div>
-                  </div>
-                </>
-              )}
             </div>
           </section>
 
@@ -373,8 +396,18 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
                       </div>
                       <p className="assessment-guidance">
                         {currentReport.lastError ||
-                          'Configure an NVIDIA API key via Settings or the NVIDIA_API_KEY environment variable to enable automated investigations.'}
+                          'Configure an NVIDIA API key via Settings or the NVIDIA_API_KEY environment variable, then retry below to queue the investigation.'}
                       </p>
+                      <div className="status-action-row" style={{ marginTop: '12px' }}>
+                        <button
+                          type="button"
+                          className="btn-trigger-ai btn-retry"
+                          onClick={handleTrigger}
+                          disabled={isTriggering}
+                        >
+                          {isTriggering ? 'Re-queuing...' : 'Retry AI Investigation →'}
+                        </button>
+                      </div>
                     </div>
                   ) : isInProgress ? (
                     <div className="assessment-status-box in_progress">
@@ -383,6 +416,25 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
                       </div>
                       <p className="assessment-guidance">
                         Evaluating event parameters and formulating diagnostic recommendations.
+                      </p>
+                      <div className="status-action-row" style={{ marginTop: '12px' }}>
+                        <button
+                          type="button"
+                          className="btn-trigger-ai btn-cancel"
+                          onClick={handleCancel}
+                          disabled={isTriggering}
+                        >
+                          {isTriggering ? 'Cancelling...' : 'Stop Investigation'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : isCancelled ? (
+                    <div className="assessment-status-box cancelled">
+                      <div className="assessment-status-title">
+                        Investigation Cancelled
+                      </div>
+                      <p className="assessment-guidance">
+                        The investigation was cancelled. No report was generated.
                       </p>
                     </div>
                   ) : isNotQueued ? (
@@ -420,9 +472,11 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
                   <div className="empty-icon" aria-hidden="true">
                     <BulbIcon />
                   </div>
-                  <strong>AI analysis hasn't started</strong>
+                  <strong>{isLoading ? 'Loading investigation...' : 'AI analysis hasn\'t started'}</strong>
                   <p>
-                    Once an incident is available, AVYX will queue it for investigation and show the resulting report here.
+                    {isLoading
+                      ? 'Fetching investigation report...'
+                      : 'Once an incident is available, AVYX will queue it for investigation and show the resulting report here.'}
                   </p>
                 </div>
               )}
@@ -488,20 +542,21 @@ export const InvestigationPage: React.FC<InvestigationPageProps> = ({
             {currentReport ? (
               <>
                 {renderRecommendedFixes()}
-                {currentReport.recommendedFixes.length === 0 && (
-                  <div className="section-placeholder">
-                    {isFailed
-                      ? 'Fix recommendations unavailable due to API request failure.'
-                      : 'Practical recommendations will appear here after AI analysis completes.'}
-                  </div>
-                )}
+                {currentReport.recommendedFixes.length === 0 &&
+                  !currentReport.recommendationDisposition && (
+                    <div className="section-placeholder">
+                      {isFailed
+                        ? 'Fix recommendations unavailable due to API request failure.'
+                        : 'Practical recommendations will appear here after AI analysis completes.'}
+                    </div>
+                  )}
               </>
             ) : (
               <div className="section-placeholder">
                 {isFailed
                   ? 'Fix recommendations unavailable due to API request failure.'
                   : 'Practical recommendations will appear here after AI analysis completes.'}
-                </div>
+              </div>
             )}
           </section>
         </div>

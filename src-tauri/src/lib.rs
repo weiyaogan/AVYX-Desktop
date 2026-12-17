@@ -6,22 +6,38 @@ pub mod queue_tests;
 
 use std::sync::Mutex;
 use tauri::Manager;
+use tauri_plugin_single_instance::init as single_instance_init;
+use tokio::sync::watch;
 
 pub struct AppState {
     pub monitor: Mutex<Option<monitor::MonitorEngine>>,
+    pub cancel_investigation: Mutex<Option<watch::Sender<bool>>>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Register the single-instance plugin FIRST, before any other plugin
+        // or worker setup, so only one AVYX desktop process owns the queue
+        // and can start the investigation queue worker.
+        .plugin(single_instance_init(|_app, _argv, _cwd| {
+            // A second instance was launched. Focus the existing main window
+            // instead of starting a second process / queue worker.
+            if let Some(window) = _app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .manage(AppState {
             monitor: Mutex::new(None),
+            cancel_investigation: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_overview_state,
             commands::get_incidents,
             commands::get_investigation_report,
             commands::trigger_investigation,
+            commands::cancel_investigation,
             commands::get_nvidia_api_key_status,
             commands::set_nvidia_api_key,
             commands::delete_nvidia_api_key,
@@ -61,7 +77,16 @@ pub fn run() {
             }
 
             // Start AI investigation queue worker
-            ai::start_queue_worker(app.handle().clone());
+            let app_handle = app.handle().clone();
+            let db_path = db::get_db_path();
+            tauri::async_runtime::spawn(async move {
+                ai::start_queue_worker(
+                    app_handle,
+                    db_path.as_path(),
+                    "https://integrate.api.nvidia.com/v1/chat/completions",
+                )
+                .await;
+            });
 
             // Window verification & diagnostic
             match app.get_webview_window("main") {
@@ -83,7 +108,7 @@ pub fn run() {
                     match tauri::WebviewWindowBuilder::new(
                         app,
                         "main",
-                        tauri::WebviewUrl::default(),
+                        tauri::WebviewUrl::App("index.html".into()),
                     )
                     .title("AVYX")
                     .inner_size(1280.0, 800.0)

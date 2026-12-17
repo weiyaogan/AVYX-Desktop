@@ -43,7 +43,10 @@ function killVite() {
   if (viteReleased) return;
   viteReleased = true;
   try {
-    vite.kill("SIGTERM");
+    // tree: true kills the whole process tree on Windows so Vite (a grandchild
+    // of the npm/cmd wrapper spawned via shell: true) does not survive as an
+    // orphan holding port 1420 after this script exits or fails.
+    vite.kill("SIGTERM", { tree: true });
   } catch {
     // Ignore errors killing an already-exited process.
   }

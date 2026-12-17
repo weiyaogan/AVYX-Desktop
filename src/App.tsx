@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { AppLayout } from './components/AppLayout';
@@ -59,15 +59,39 @@ export function App() {
   const [incidentsList, setIncidentsList] = useState<IncidentRecord[]>([]);
   const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
   const [investigationReport, setInvestigationReport] = useState<InvestigationReport | null>(null);
+  const [investigationLoading, setInvestigationLoading] = useState(false);
+  // User-visible error states for async fetch failures.
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [incidentsError, setIncidentsError] = useState<string | null>(null);
+  const [investigationError, setInvestigationError] = useState<string | null>(null);
+
+  // Sequence guards so older async responses cannot overwrite newer state.
+  const reportRequestSeqRef = useRef(0);
+  const overviewRequestSeqRef = useRef(0);
+  const incidentsRequestSeqRef = useRef(0);
+  // Interval ref for the non-terminal status polling fallback.
+  const statusPollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const fetchOverview = useCallback(async () => {
     try {
       const data = await invoke<MonitoringOverviewState>('get_overview_state');
       if (data) {
-        setOverviewState(data);
+        overviewRequestSeqRef.current += 1;
+        const seq = overviewRequestSeqRef.current;
+        // Only apply if this is still the latest request
+        if (seq === overviewRequestSeqRef.current) {
+          setOverviewState(data);
+          setOverviewError(null);
+        }
       }
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
       console.warn('Failed to fetch overview state:', err);
+      overviewRequestSeqRef.current += 1;
+      const seq = overviewRequestSeqRef.current;
+      if (seq === overviewRequestSeqRef.current) {
+        setOverviewError(`Overview unavailable: ${message}`);
+      }
     }
   }, []);
 
@@ -75,22 +99,58 @@ export function App() {
     try {
       const data = await invoke<IncidentRecord[]>('get_incidents');
       if (data) {
-        setIncidentsList(data);
-        if (data.length > 0 && !selectedIncidentId) {
-          setSelectedIncidentId(data[0].id);
+        incidentsRequestSeqRef.current += 1;
+        const seq = incidentsRequestSeqRef.current;
+        // Only apply if this is still the latest request
+        if (seq === incidentsRequestSeqRef.current) {
+          setIncidentsList(data);
+          setIncidentsError(null);
+          // Only auto-select the first incident when no incident is already selected
+          // AND no investigation report is active.
+          if (data.length > 0 && !selectedIncidentId && !investigationReport) {
+            setSelectedIncidentId(data[0].id);
+          }
         }
       }
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
       console.warn('Failed to fetch incidents:', err);
+      incidentsRequestSeqRef.current += 1;
+      const seq = incidentsRequestSeqRef.current;
+      if (seq === incidentsRequestSeqRef.current) {
+        setIncidentsError(`Incidents unavailable: ${message}`);
+      }
     }
-  }, [selectedIncidentId]);
+  }, [selectedIncidentId, investigationReport]);
 
   const fetchReport = useCallback(async (incidentId: string) => {
+    reportRequestSeqRef.current += 1;
+    const seq = reportRequestSeqRef.current;
+    setInvestigationLoading(true);
+    setInvestigationError(null);
     try {
       const rep = await invoke<InvestigationReport | null>('get_investigation_report', { incidentId });
-      setInvestigationReport(rep);
+      // Only apply if this is still the latest request.
+      if (seq === reportRequestSeqRef.current) {
+        setInvestigationReport(rep);
+        if (rep === null) {
+          setInvestigationError('No investigation found for this incident.');
+        }
+      }
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
       console.warn('Failed to fetch investigation report:', err);
+      // Only apply error if this is still the latest request.
+      if (seq === reportRequestSeqRef.current) {
+        setInvestigationError(`Investigation lookup failed: ${message}`);
+      }
+    } finally {
+      // Only clear loading if this is still the latest request.
+      // Do NOT increment seq here — that would invalidate subsequent
+      // fetchReport calls for the same incident.
+      if (seq === reportRequestSeqRef.current) {
+        setInvestigationLoading(false);
+      }
     }
   }, []);
 
@@ -105,6 +165,17 @@ export function App() {
     }
   }, [fetchOverview, fetchIncidents, fetchReport]);
 
+  const handleCancelInvestigation = useCallback(async (incidentId: string) => {
+    try {
+      await invoke('cancel_investigation');
+      fetchOverview();
+      fetchIncidents();
+      fetchReport(incidentId);
+    } catch (err) {
+      console.warn('Failed to cancel investigation:', err);
+    }
+  }, [fetchOverview, fetchIncidents, fetchReport]);
+
   useEffect(() => {
     fetchOverview();
     fetchIncidents();
@@ -112,7 +183,10 @@ export function App() {
 
   useEffect(() => {
     if (selectedIncidentId) {
+      setInvestigationReport(null);
       fetchReport(selectedIncidentId);
+    } else {
+      setInvestigationReport(null);
     }
   }, [selectedIncidentId, fetchReport]);
 
@@ -180,7 +254,57 @@ export function App() {
     };
   }, [fetchOverview, fetchIncidents, fetchReport, selectedIncidentId]);
 
-  const availableIncidents = incidentsList.length > 0 ? incidentsList : overviewState.recentIncidents;
+  // Clear the status poll when unmounting or when the selection changes.
+  const clearStatusPoll = useCallback(() => {
+    if (statusPollIntervalRef.current !== null) {
+      clearInterval(statusPollIntervalRef.current);
+      statusPollIntervalRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearStatusPoll();
+    };
+  }, [clearStatusPoll]);
+
+  // Poll while the selected investigation is in a non-terminal state so the UI
+  // reflects the actual database state even if a Tauri event is missed.
+  useEffect(() => {
+    clearStatusPoll();
+
+    const status = investigationReport?.queueStatus;
+    if (
+      selectedIncidentId &&
+      (status === 'pending' || status === 'in_progress' || status === 'pending_key')
+    ) {
+      statusPollIntervalRef.current = setInterval(() => {
+        fetchReport(selectedIncidentId);
+      }, 5000);
+    }
+  }, [selectedIncidentId, investigationReport?.queueStatus, fetchReport, clearStatusPoll]);
+
+  const availableIncidents = incidentsList;
+
+  const errorBanner = (message: string | null) => (
+    message ? (
+      <div
+        className="form-message error"
+        role="alert"
+        style={{
+          padding: '12px 16px',
+          margin: '0 16px 12px',
+          background: '#fee2e2',
+          color: '#991b1b',
+          border: '1px solid #fecaca',
+          borderRadius: '6px',
+          fontSize: '14px',
+        }}
+      >
+        {message}
+      </div>
+    ) : null
+  );
 
   return (
     <AppLayout
@@ -188,6 +312,7 @@ export function App() {
       onTabChange={setCurrentTab}
       sources={overviewState.sources}
     >
+      {overviewError && errorBanner(overviewError)}
       {currentTab === 'overview' && (
         <OverviewPage
           state={overviewState}
@@ -201,6 +326,7 @@ export function App() {
           }}
         />
       )}
+      {incidentsError && errorBanner(incidentsError)}
       {currentTab === 'incidents' && (
         <IncidentsPage
           incidents={availableIncidents}
@@ -216,6 +342,7 @@ export function App() {
           onTriggerInvestigation={handleTriggerInvestigation}
         />
       )}
+      {investigationError && errorBanner(investigationError)}
       {currentTab === 'investigation' && (
         <InvestigationPage
           currentReport={investigationReport}
@@ -225,6 +352,8 @@ export function App() {
             setSelectedIncidentId(id);
           }}
           onTriggerInvestigation={handleTriggerInvestigation}
+          onCancelInvestigation={handleCancelInvestigation}
+          isLoading={investigationLoading}
         />
       )}
       {currentTab === 'settings' && (

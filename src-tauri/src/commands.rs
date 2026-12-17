@@ -1,10 +1,11 @@
 #![allow(non_snake_case)]
 
+use crate::AppState;
 use crate::ai::credential_manager;
 use crate::db;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LogSourceStatus {
@@ -282,12 +283,13 @@ pub fn get_investigation_report(
         db::get_investigation_for_incident(&conn, &incident_id).map_err(|e| e.to_string())?;
 
     if let Some(inv) = inv_opt {
-        let causes: Vec<crate::ai::PossibleCause> =
-            serde_json::from_str(&inv.possible_causes_json).unwrap_or_default();
-        let evidence: Vec<String> =
-            serde_json::from_str(&inv.supporting_evidence_json).unwrap_or_default();
+        let causes: Vec<crate::ai::PossibleCause> = serde_json::from_str(&inv.possible_causes_json)
+            .map_err(|e| format!("Failed to parse possible_causes_json: {}", e))?;
+        let evidence: Vec<String> = serde_json::from_str(&inv.supporting_evidence_json)
+            .map_err(|e| format!("Failed to parse supporting_evidence_json: {}", e))?;
         let fixes: Vec<crate::ai::RecommendedFix> =
-            serde_json::from_str(&inv.recommended_fixes_json).unwrap_or_default();
+            serde_json::from_str(&inv.recommended_fixes_json)
+                .map_err(|e| format!("Failed to parse recommended_fixes_json: {}", e))?;
 
         let causes_dto = causes
             .into_iter()
@@ -443,14 +445,40 @@ pub fn trigger_investigation(app_handle: AppHandle, incident_id: String) -> Resu
         "INSERT INTO investigation_queue (incident_uid, priority, status, retry_count, last_error, updated_at)
          VALUES (?1, 15, 'pending', 0, NULL, datetime('now', 'utc'))
          ON CONFLICT(incident_uid) DO UPDATE SET
-            status = 'pending',
-            retry_count = 0,
-            last_error = NULL,
+            status = CASE
+                WHEN status IN ('in_progress', 'completed') THEN status
+                ELSE 'pending'
+            END,
+            retry_count = CASE
+                WHEN status = 'in_progress' THEN retry_count
+                ELSE 0
+            END,
+            last_error = CASE
+                WHEN status = 'in_progress' THEN last_error
+                ELSE NULL
+            END,
             updated_at = datetime('now', 'utc')",
         rusqlite::params![incident_id],
     ).map_err(|e| format!("Failed to enqueue investigation: {}", e))?;
     let _ = app_handle.emit("avyx://investigation_enqueued", &incident_id);
     Ok(format!("Enqueued investigation for {}", incident_id))
+}
+
+#[tauri::command]
+pub fn cancel_investigation(state: State<'_, AppState>) -> Result<String, String> {
+    if let Some(sender) = state.cancel_investigation.lock().unwrap().as_ref() {
+        let _ = sender.send(true);
+        // Also update the queue status to 'cancelled' for any in-progress investigation
+        let conn = db::open_connection().map_err(|e| e.to_string())?;
+        let _ = conn.execute(
+            "UPDATE investigation_queue SET status = 'cancelled', updated_at = datetime('now', 'utc')
+             WHERE status = 'in_progress'",
+            [],
+        );
+        Ok("Investigation cancellation requested".to_string())
+    } else {
+        Ok("No active investigation to cancel".to_string())
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -492,7 +520,10 @@ pub fn get_nvidia_api_key_status() -> Result<ApiKeyStatus, String> {
 }
 
 #[tauri::command]
-pub fn set_nvidia_api_key(request: SetApiKeyRequest) -> Result<SetApiKeyResponse, String> {
+pub fn set_nvidia_api_key(
+    app_handle: AppHandle,
+    request: SetApiKeyRequest,
+) -> Result<SetApiKeyResponse, String> {
     let key = request.key.trim();
     if key.is_empty() {
         return Ok(SetApiKeyResponse {
@@ -511,10 +542,32 @@ pub fn set_nvidia_api_key(request: SetApiKeyRequest) -> Result<SetApiKeyResponse
     }
 
     match credential_manager::store_api_key(key) {
-        Ok(()) => Ok(SetApiKeyResponse {
-            success: true,
-            message: "NVIDIA API key saved securely to Windows Credential Manager".to_string(),
-        }),
+        Ok(()) => {
+            // Requeue any pending_key investigations now that a key is available,
+            // so the worker picks them up without requiring an app restart.
+            let conn =
+                db::open_connection().map_err(|e| format!("Failed to open database: {}", e))?;
+            let requeued = conn.execute(
+                "UPDATE investigation_queue SET status = 'pending', last_error = NULL, updated_at = datetime('now', 'utc') WHERE status = 'pending_key'",
+                [],
+            ).unwrap_or(0);
+            drop(conn);
+            // Notify the frontend that queue state has changed.
+            let _ = app_handle.emit(
+                "avyx://investigation_enqueued",
+                &format!("{requeued} pending_key investigation(s) requeued after API key saved"),
+            );
+            Ok(SetApiKeyResponse {
+                success: true,
+                message: if requeued > 0 {
+                    format!(
+                        "NVIDIA API key saved securely to Windows Credential Manager. {requeued} pending investigation(s) requeued for processing."
+                    )
+                } else {
+                    "NVIDIA API key saved securely to Windows Credential Manager".to_string()
+                },
+            })
+        }
         Err(e) => Ok(SetApiKeyResponse {
             success: false,
             message: format!("Failed to save API key: {}", e),
@@ -573,10 +626,10 @@ pub async fn test_nvidia_api_key() -> Result<TestApiKeyResponse, String> {
         }
     };
 
-    match credential_manager::test_api_key(&key).await {
+    match credential_manager::test_api_key_live(&key).await {
         Ok(()) => Ok(TestApiKeyResponse {
             success: true,
-            message: "NVIDIA API key format is valid (nvapi- prefix confirmed). Live authentication has not been tested."
+            message: "NVIDIA API key is valid and authenticated with the NVIDIA NIM API."
                 .to_string(),
         }),
         Err(e) => Ok(TestApiKeyResponse {
@@ -752,6 +805,10 @@ mod tests {
                 requires_admin: false,
                 risk_level: "low".to_string(),
                 rollback_steps: None,
+                action_category: crate::ai::ActionCategory::ReadOnlyCheck,
+                verification_steps: vec![],
+                expected_result: "".to_string(),
+                can_disrupt: false,
             },
             crate::ai::RecommendedFix {
                 step: 2,
@@ -760,6 +817,10 @@ mod tests {
                 requires_admin: false,
                 risk_level: "low".to_string(),
                 rollback_steps: None,
+                action_category: crate::ai::ActionCategory::ReadOnlyCheck,
+                verification_steps: vec![],
+                expected_result: "".to_string(),
+                can_disrupt: false,
             },
         ];
 
@@ -928,6 +989,11 @@ mod tests {
             let resp = crate::ai::AiInvestigationResponse {
                 incident_summary: "Test".to_string(),
                 confidence_level: "high".to_string(),
+                dual_confidence: crate::ai::DualConfidence {
+                    event_understanding: crate::ai::ConfidenceLevel::High,
+                    root_cause: crate::ai::ConfidenceLevel::High,
+                    reasoning: "Test reasoning".to_string(),
+                },
                 confidence_reasoning: "Test".to_string(),
                 possible_causes: vec![],
                 supporting_evidence: vec![],
@@ -953,6 +1019,11 @@ mod tests {
             let resp = crate::ai::AiInvestigationResponse {
                 incident_summary: "Test".to_string(),
                 confidence_level: "high".to_string(),
+                dual_confidence: crate::ai::DualConfidence {
+                    event_understanding: crate::ai::ConfidenceLevel::High,
+                    root_cause: crate::ai::ConfidenceLevel::High,
+                    reasoning: "Test reasoning".to_string(),
+                },
                 confidence_reasoning: "Test".to_string(),
                 possible_causes: vec![],
                 supporting_evidence: vec![],
@@ -1031,5 +1102,272 @@ mod tests {
         assert_eq!(inv_opt.recommendation_disposition, "action_required");
         assert_eq!(inv_opt.ai_model, "test-model");
         assert_eq!(inv_opt.confidence_level, "high");
+    }
+
+    #[test]
+    fn test_pending_key_requeued_when_api_key_saved() {
+        // Simulates what set_nvidia_api_key does after storing a key:
+        // transition pending_key -> pending, clear last_error, update timestamp.
+        let temp_file = NamedTempFile::new().expect("Failed to create temp file");
+        let mut conn = db::open_connection_at(temp_file.path()).expect("Failed to open test db");
+
+        // Create an incident and queue item
+        let res = db::persist_event_and_incident(
+            &mut conn,
+            "System",
+            7777,
+            "TestProvider",
+            1111,
+            2, // Error
+            "Error",
+            "2026-11-29T10:00:00Z",
+            "WIN-DESKTOP",
+            Some("Test event"),
+            None,
+            "<Bookmark></Bookmark>",
+        )
+        .expect("Persist failed");
+
+        let incident_uid = res.unwrap();
+
+        // Set queue to pending_key with a missing-key error
+        conn.execute(
+            "UPDATE investigation_queue SET status = 'pending_key', last_error = 'NVIDIA API key not configured', updated_at = datetime('now', 'utc') WHERE incident_uid = ?1",
+            rusqlite::params![incident_uid],
+        )
+        .unwrap();
+
+        // Verify it's pending_key
+        let status_before: String = conn
+            .query_row(
+                "SELECT status FROM investigation_queue WHERE incident_uid = ?1",
+                rusqlite::params![incident_uid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status_before, "pending_key");
+
+        // Simulate key save: requeue pending_key -> pending, clear error
+        let requeued = conn.execute(
+            "UPDATE investigation_queue SET status = 'pending', last_error = NULL, updated_at = datetime('now', 'utc') WHERE status = 'pending_key'",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(requeued, 1, "Should requeue one pending_key investigation");
+
+        // Verify it's now pending with no error
+        let status_after: String = conn
+            .query_row(
+                "SELECT status FROM investigation_queue WHERE incident_uid = ?1",
+                rusqlite::params![incident_uid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status_after, "pending");
+
+        let last_error: Option<String> = conn
+            .query_row(
+                "SELECT last_error FROM investigation_queue WHERE incident_uid = ?1",
+                rusqlite::params![incident_uid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            last_error, None,
+            "last_error should be cleared after requeue"
+        );
+    }
+
+    // FIX-42: event_data_json must decode safely when NULL.
+    // Regression test for "Invalid column type Null at index: 9, name: event_data_json".
+
+    #[test]
+    fn test_event_data_json_null_decodes_as_none() {
+        let temp_file = NamedTempFile::new().expect("Failed to create temp file");
+        let mut conn = db::open_connection_at(temp_file.path()).expect("Failed to open test db");
+
+        // Insert an event with NULL event_data_json (simulating empty event data)
+        let res = db::persist_event_and_incident(
+            &mut conn,
+            "Application",
+            2001,
+            "AVYX-Test-Source-NullData",
+            300,
+            2,
+            "Error",
+            "2026-11-29T10:00:00Z",
+            "WIN-DESKTOP",
+            Some("Test event with null event data"),
+            None, // event_data_json is NULL
+            "<Bookmark></Bookmark>",
+        )
+        .expect("Persist failed");
+
+        assert!(res.is_some());
+        let incident_uid = res.unwrap();
+
+        // Read back the raw event and verify event_data_json is None (not an error)
+        let raw = conn
+            .query_row(
+                "SELECT message, event_data_json FROM raw_events WHERE id = ?1",
+                rusqlite::params![1],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .expect("Query failed");
+
+        assert_eq!(raw.0.as_deref(), Some("Test event with null event data"));
+        assert_eq!(raw.1, None, "NULL event_data_json should decode as None");
+    }
+
+    #[test]
+    fn test_event_data_json_valid_json_decodes_as_some() {
+        let temp_file = NamedTempFile::new().expect("Failed to create temp file");
+        let mut conn = db::open_connection_at(temp_file.path()).expect("Failed to open test db");
+
+        // Insert an event with valid JSON event_data_json
+        let event_data = r#"["app.exe","1.0.0","module.dll","2.0.0","0xC0000005"]"#;
+        let res = db::persist_event_and_incident(
+            &mut conn,
+            "Application",
+            2002,
+            "AVYX-Test-Source-JsonData",
+            1000,
+            1,
+            "Critical",
+            "2026-11-29T11:00:00Z",
+            "WIN-DESKTOP",
+            Some("Test event with JSON event data"),
+            Some(event_data),
+            "<Bookmark></Bookmark>",
+        )
+        .expect("Persist failed");
+
+        assert!(res.is_some());
+        let incident_uid = res.unwrap();
+
+        // Read back the raw event via the incident join and verify event_data_json is Some(valid JSON)
+        let raw = conn
+            .query_row(
+                "SELECT r.message, r.event_data_json FROM raw_events r
+                 JOIN incidents i ON i.primary_event_id = r.id
+                 WHERE i.incident_uid = ?1",
+                rusqlite::params![incident_uid],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .expect("Query failed");
+
+        assert_eq!(raw.1.as_deref(), Some(event_data));
+    }
+
+    #[test]
+    fn test_event_data_json_query_pattern_matches_ai_rs() {
+        let temp_file = NamedTempFile::new().expect("Failed to create temp file");
+        let mut conn = db::open_connection_at(temp_file.path()).expect("Failed to open test db");
+
+        // Insert an event with NULL event_data_json (the failing case)
+        let res = db::persist_event_and_incident(
+            &mut conn,
+            "Application",
+            2003,
+            "AVYX-Test-Source-Pattern",
+            1001,
+            2,
+            "Error",
+            "2026-11-29T12:00:00Z",
+            "WIN-DESKTOP",
+            Some("Pattern test event"),
+            None, // event_data_json is NULL
+            "<Bookmark></Bookmark>",
+        )
+        .expect("Persist failed");
+
+        assert!(res.is_some());
+        let incident_uid = res.unwrap();
+
+        // Reproduce the exact query pattern from ai.rs perform_investigation:
+        // JOIN incidents with raw_events and read message + event_data_json
+        let row = conn
+            .query_row(
+                "SELECT i.channel, i.severity, i.provider_name, i.event_id, i.source,
+                i.occurrence_count, i.first_seen, i.last_seen,
+                r.message, r.event_data_json
+             FROM incidents i
+             JOIN raw_events r ON i.primary_event_id = r.id
+             WHERE i.incident_uid = ?1
+             LIMIT 1",
+                rusqlite::params![incident_uid],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, Option<String>>(9)?,
+                    ))
+                },
+            )
+            .expect("Query failed");
+
+        // Verify event_data_json (column 9) is None, not an error
+        assert_eq!(row.9, None);
+        assert_eq!(row.8.as_deref(), Some("Pattern test event"));
+    }
+
+    #[test]
+    fn test_newly_captured_incident_with_null_event_data() {
+        let temp_file = NamedTempFile::new().expect("Failed to create temp file");
+        let mut conn = db::open_connection_at(temp_file.path()).expect("Failed to open test db");
+
+        // Newly captured incident via monitor path: event_data is empty → None
+        let res = db::persist_event_and_incident(
+            &mut conn,
+            "System",
+            7034,
+            "Service Control Manager",
+            7034,
+            2,
+            "Error",
+            "2026-11-29T09:00:00Z",
+            "WIN-DESKTOP",
+            Some("Service terminated unexpectedly"),
+            None, // event_data_json is NULL (empty event_data from monitor.rs)
+            "<Bookmark></Bookmark>",
+        )
+        .expect("Persist failed");
+
+        assert!(res.is_some());
+        let incident_uid = res.unwrap();
+
+        // The incident and its raw event should both exist
+        let inc = db::get_incident_by_uid(&conn, &incident_uid)
+            .expect("Query failed")
+            .expect("Incident must exist");
+        assert_eq!(inc.incident_uid, incident_uid);
+
+        // Verify event_data_json is NULL in the raw event
+        let raw = conn
+            .query_row(
+                "SELECT event_data_json FROM raw_events WHERE id = ?1",
+                rusqlite::params![1],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .expect("Query failed");
+        assert_eq!(raw, None);
     }
 }
