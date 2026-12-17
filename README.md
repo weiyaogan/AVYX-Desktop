@@ -43,17 +43,23 @@ Download the latest release package from the [Releases](https://github.com/aemka
 
 ## AI API Key Configuration
 
-To enable automated AI diagnostic assessments, configure your Gemini API key:
+To enable automated AI diagnostic assessments, configure your NVIDIA API key:
 
-### Setting via User Environment Variable (Persistent)
-1. Open PowerShell and run:
-   ```powershell
-   [System.Environment]::SetEnvironmentVariable('AVYX_AI_API_KEY', 'your_gemini_api_key_here', 'User')
-   ```
-2. Alternatively, you may set `GEMINI_API_KEY`:
-   ```powershell
-   [System.Environment]::SetEnvironmentVariable('GEMINI_API_KEY', 'your_gemini_api_key_here', 'User')
-   ```
+### Setting via Windows Credential Manager (Recommended — Persistent)
+
+1. Open AVYX and navigate to **Settings**.
+2. Enter your **NVIDIA API Key** (keys start with `nvapi-`) in the **NVIDIA NIM AI Provider** section.
+3. Click **Save API Key**. The key is stored securely in Windows Credential Manager.
+4. The investigation queue worker will automatically detect the key and begin processing pending incident investigations.
+
+### Setting via Environment Variable (Alternative)
+
+You may set the `NVIDIA_API_KEY` environment variable:
+
+```powershell
+[System.Environment]::SetEnvironmentVariable('NVIDIA_API_KEY', 'nvapi-your_key_here', 'User')
+```
+
 3. Restart AVYX. The investigation queue worker will automatically detect the key and begin processing pending incident investigations.
 
 *Note: If no API key is set, event monitoring, incident capture, and all UI views continue to function normally, displaying "API Key Required" on the Investigation view.*
@@ -75,4 +81,4 @@ To enable automated AI diagnostic assessments, configure your Gemini API key:
 
 - **Windows Only**: Designed specifically for the Windows Event Log infrastructure and Windows APIs; Linux and macOS are not supported.
 - **Admin Rights for System Event Ingestion**: Monitoring certain privileged system security events or restricted event logs may require running AVYX with administrative permissions.
-- **Model Fallback**: AI investigations default to `gemini-3.5-flash-lite` with automatic fallback to `gemini-3-flash-preview` or `gemini-3.8-flash` if model rate limits are encountered.
+- **Model Fallback**: AI investigations default to `nvidia/nemotron-3.5-lightning-30b-a3b` with automatic fallback to `nvidia/nemotron-3-ultra-550b-a55b` if model rate limits are encountered.

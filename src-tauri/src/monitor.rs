@@ -299,7 +299,7 @@ pub fn parse_event_xml(xml: &str, default_channel: &str) -> ParsedEvent {
                         parsed.record_id = text.parse().unwrap_or(0);
                     }
                     "EventID" => {
-                        parsed.event_id = text.parse().unwrap_or(0);
+                        parsed.event_id = text.parse().unwrap_or(-1);
                     }
                     "Level" => {
                         parsed.level = text.parse().unwrap_or(4);
