@@ -71,7 +71,9 @@ One writable owner per source file at a time. No concurrent edits to shared file
 - No file deletion
 - No wildcard cleanup
 - No destructive Git commands
-- No commits or pushes
+- Subagents must not commit or push. Nemotron alone is the sole integrator authorized
+  to commit and push accepted work after independent QA review, and must push with a
+  normal fast-forward update only (never force-push).
 - No real API requests
 - No experiments against user's production database
 - No real API-key entry

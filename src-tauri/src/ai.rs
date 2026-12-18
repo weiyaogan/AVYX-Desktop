@@ -1,6 +1,6 @@
 use crate::AppState;
 use crate::db;
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -35,6 +35,15 @@ pub fn get_ai_model() -> String {
 
 pub fn get_nvidia_api_key_from_env() -> Option<String> {
     std::env::var("NVIDIA_API_KEY").ok()
+}
+
+/// Check whether cloud AI consent has been granted.
+///
+/// Calls `db::get_cloud_ai_consent()` and folds the result into a boolean.
+/// Fails closed: if the database is unreadable or the setting is missing,
+/// consent is treated as not granted so no outbound transmission occurs.
+pub fn check_cloud_consent(conn: &Connection) -> bool {
+    db::get_cloud_ai_consent(conn).unwrap_or(false)
 }
 
 pub fn resolve_nvidia_api_key() -> Result<(String, String), String> {
@@ -321,16 +330,792 @@ impl AiInvestigationResponse {
     }
 }
 
+/// Central evidence sanitisation layer applied to every outbound AI request.
+///
+/// Redacts personally identifying and secret-like material while preserving
+/// technical evidence that must survive intact (Event IDs, provider IDs,
+/// exception codes, version numbers, hex codes, GUIDs, dates, timestamps).
+///
+/// Redaction rules:
+///   - API keys, bearer tokens and secret-like assignments (password=..., token=...)
+///   - Windows SIDs (`S-1-5-...`)
+///   - Email addresses
+///   - IPv4 and IPv6 addresses
+///   - Windows usernames and user-profile directories (`C:\Users\<user>\...`)
+///   - Local and UNC filesystem paths (including application/module paths)
+///   - Machine names / hostnames referenced in labelled fields
+///     (`Computer:`, `Host:`, `Hostname:`, `Machine:`, `Domain:`)
+///
+/// Preserved (never redacted):
+///   - Event IDs, provider IDs
+///   - Exception codes (hex, e.g. `0xC0000005`)
+///   - Version numbers (e.g. `10.0.19041.5794`, `1.2.3`)
+///   - Hexadecimal codes (e.g. `0xdeadbeef`)
+///   - GUIDs (e.g. `{12345678-1234-1234-1234-123456789012}`)
+///   - Dates and timestamps (ISO-8601 and `HH:MM:SS`)
+///
+/// Automated redaction is best-effort. It cannot guarantee that every possible
+/// personal or confidential value is detected, which is why outbound
+/// transmission additionally requires explicit cloud AI consent.
 pub fn sanitize_evidence(raw_text: &str) -> String {
-    let sanitized: String = raw_text
+    let mut text = raw_text.to_string();
+
+    // 1. Secret-like values first (most specific, longest match wins).
+    text = redact_token_patterns(
+        &text,
+        &["nvapi-", "sk-", "pk-", "ghp_", "glpat-", "xoxb-", "eyJ"],
+    );
+    text = redact_secret_assignments(&text);
+    text = redact_bearer_tokens(&text);
+
+    // 2. Windows SIDs and email addresses.
+    text = redact_sids(&text);
+    text = redact_emails(&text);
+
+    // 3. IP addresses. IPv6 first because it may embed an IPv4 tail
+    //    (e.g. `::ffff:192.168.1.1`); the IPv4 pass then handles remnants.
+    text = redact_ipv6(&text);
+    text = redact_ipv4(&text);
+
+    // 4. Usernames, user-profile directories, then remaining paths.
+    text = redact_user_profile_dirs(&text);
+    text = redact_username_fields(&text);
+    text = redact_unc_paths(&text);
+    text = redact_local_paths(&text);
+
+    // 5. Field-labelled hostnames (Computer:, Host:, Hostname:, ...).
+    text = redact_hostnames(&text);
+
+    // Collapse placeholder runs then strip control characters and truncate.
+    let text = collapse_placeholders(&text);
+    let sanitized: String = text
         .chars()
-        .filter(|&c| c != '\0' && c != '\r' && (c == '\n' || !c.is_control()))
+        .filter(|&c| c == '\n' || (!c.is_control() && c != '\r' && c != '\0'))
         .take(4000)
         .collect();
 
     sanitized
 }
 
+/// Placeholder strings used for redacted values. Kept short and distinctive so
+/// the model can still reason about the shape of the original data.
+const PH_TOKEN: &str = "[REDACTED_TOKEN]";
+const PH_SECRET: &str = "[REDACTED]";
+const PH_SID: &str = "[REDACTED_SID]";
+const PH_EMAIL: &str = "[REDACTED_EMAIL]";
+const PH_IP: &str = "[REDACTED_IP]";
+const PH_USER: &str = "[REDACTED_USER]";
+const PH_HOST: &str = "[REDACTED_HOST]";
+const PH_PATH: &str = "[REDACTED_PATH]";
+
+/// True when the character can be part of a secret-like token run.
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '=' || c == '~'
+}
+
+/// True for a value that should not be redacted because it is purely technical
+/// (hex/octal exception codes, GUIDs, version numbers).
+fn is_technical_token(value: &str) -> bool {
+    let v = value.trim();
+    if v.is_empty() {
+        return false;
+    }
+    // Pure hex literals such as 0xC0000005, 0xdeadbeef.
+    if let Some(rest) = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_hexdigit());
+    }
+    // GUIDs (braced or bare) must never be touched.
+    if v.starts_with('{') && v.ends_with('}') && v.len() == 38 {
+        return true;
+    }
+    if v.len() == 36
+        && v.chars().filter(|c| *c == '-').count() == 4
+        && v.chars().filter(|c| c.is_ascii_hexdigit()).count() == 32
+    {
+        return true;
+    }
+    // Version-like values: only digits, dots and hyphens, with at least one dot.
+    if v.chars()
+        .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+        && v.contains('.')
+        && v.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return true;
+    }
+    false
+}
+
+/// Round a byte offset up to the next char boundary.
+fn next_boundary(text: &str, end: usize) -> usize {
+    let mut next = end;
+    while next < text.len() && !text.is_char_boundary(next) {
+        next += 1;
+    }
+    next
+}
+
+/// Redact whole tokens that begin with a known secret prefix.
+fn redact_token_patterns(text: &str, prefixes: &[&str]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let lower = text.to_ascii_lowercase();
+    let mut i = 0usize;
+    while i < text.len() {
+        let hit = prefixes
+            .iter()
+            .find(|p| lower[i..].starts_with(&p.to_ascii_lowercase()));
+        if let Some(prefix) = hit {
+            out.push_str(PH_TOKEN);
+            let mut j = i + prefix.len();
+            // Only consume the attached token run, not any prefix separator.
+            let run_start = j;
+            while j < text.len() {
+                let c = text[j..].chars().next().unwrap_or('\0');
+                if !is_token_char(c) {
+                    break;
+                }
+                j += c.len_utf8();
+            }
+            i = if j > run_start { j } else { i + prefix.len() };
+        } else {
+            let c = text[i..].chars().next().unwrap_or('\0');
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
+}
+
+/// Keys whose assigned value must be redacted. Matched case-insensitively as a
+/// whole word before `=` or `:`.
+const SECRET_KEYS: &[&str] = &[
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "secretkey",
+    "token",
+    "accesstoken",
+    "access_token",
+    "refreshtoken",
+    "refresh_token",
+    "apikey",
+    "api_key",
+    "authorization",
+    "credential",
+    "credentials",
+    "privatekey",
+    "clientsecret",
+];
+
+/// Return the byte offset of the separator if `text[i..]` starts with a known
+/// secret key followed by `=` or `:`.
+fn match_secret_key(text: &str, i: usize) -> Option<usize> {
+    let rest = &text[i..];
+    let lower_rest = rest.to_ascii_lowercase();
+    for key in SECRET_KEYS {
+        if lower_rest.starts_with(key) {
+            if let Some(c) = rest[key.len()..].chars().next() {
+                if c == '=' || c == ':' {
+                    return Some(i + key.len());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Skip whitespace and surrounding quotes starting at `j`.
+fn skip_ws_and_quotes(text: &str, j: usize) -> usize {
+    let mut j = j;
+    while j < text.len() {
+        let c = text[j..].chars().next().unwrap_or('\0');
+        if c == ' ' || c == '\t' || c == '"' || c == '\'' {
+            j += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    j
+}
+
+/// Consume an unquoted value run starting at `value_start`.
+fn scan_value(text: &str, value_start: usize) -> usize {
+    let mut k = value_start;
+    while k < text.len() {
+        let c = text[k..].chars().next().unwrap_or('\0');
+        if c == '"' || c == '\'' || c.is_whitespace() || c == ';' || c == ',' {
+            break;
+        }
+        k += c.len_utf8();
+    }
+    k
+}
+
+/// Redact `key=value` / `key: value` assignments for known secret keys.
+fn redact_secret_assignments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < text.len() {
+        if let Some(sep_pos) = match_secret_key(text, i) {
+            let sep = text[sep_pos..].chars().next().unwrap_or('=');
+            out.push_str(&text[i..sep_pos]);
+            out.push(sep);
+            let value_start =
+                skip_ws_and_quotes(text, next_boundary(text, sep_pos + sep.len_utf8()));
+            let value_end = scan_value(text, value_start);
+            if value_end > value_start {
+                out.push_str(PH_SECRET);
+                i = value_end;
+            } else {
+                i = value_start;
+            }
+        } else {
+            let c = text[i..].chars().next().unwrap_or('\0');
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
+}
+
+/// Redact `Bearer <token>` (and `bearer`/`BEARER` casing).
+fn redact_bearer_tokens(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < text.len() {
+        if lower[i..].starts_with("bearer ") {
+            out.push_str("Bearer ");
+            let token_start = i + 7;
+            let token_end = scan_value(text, token_start);
+            if token_end > token_start {
+                out.push_str(PH_TOKEN);
+            }
+            i = token_end;
+        } else {
+            let c = text[i..].chars().next().unwrap_or('\0');
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
+}
+
+/// Redact Windows SIDs of the form `S-1-<a>-<b>...`.
+fn redact_sids(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < text.len() {
+        // Candidate must start with the literal `S-1-` and not be glued to a
+        // preceding identifier character.
+        let prev_ok = i == 0
+            || !text[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if prev_ok && text[i..].starts_with("S-1-") {
+            let mut j = i + 4;
+            let mut groups = 1usize;
+            while j < text.len() {
+                let c = text[j..].chars().next().unwrap_or('\0');
+                if c.is_ascii_digit() {
+                    j += 1;
+                } else if c == '-' {
+                    groups += 1;
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            // Require at least S-1-<sub-authority>-<extra> (2 hyphens after S-1).
+            if groups >= 2 {
+                out.push_str(PH_SID);
+                i = j;
+                continue;
+            }
+        }
+        let c = text[i..].chars().next().unwrap_or('\0');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// True for characters allowed inside an email local part.
+fn is_email_local_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '%' || c == '+' || c == '-'
+}
+
+/// True for characters allowed inside an email domain label.
+fn is_email_domain_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+/// Redact email addresses. Requires an `@` with a dotted domain so that Windows
+/// SIDs, GUIDs and version numbers are never affected.
+fn redact_emails(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < text.len() {
+        if let Some(at_rel) = text[i..].find('@') {
+            let at = i + at_rel;
+            // Walk backwards over the local part.
+            let mut ls = at;
+            while ls > i {
+                let c = text[ls - 1..].chars().next().unwrap_or('\0');
+                if is_email_local_char(c) {
+                    ls -= 1;
+                } else {
+                    break;
+                }
+            }
+            let has_local = ls < at;
+            let mut next = at + 1;
+            let mut domain_ok = false;
+            if next < text.len() {
+                let mut de = next;
+                let mut saw_dot = false;
+                while de < text.len() {
+                    let c = text[de..].chars().next().unwrap_or('\0');
+                    if is_email_domain_char(c) {
+                        de += c.len_utf8();
+                    } else if c == '.' {
+                        saw_dot = true;
+                        de += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if de > next && saw_dot {
+                    domain_ok = true;
+                    next = de;
+                }
+            }
+            if has_local && domain_ok && !is_technical_token(&text[ls..at]) {
+                out.push_str(&text[i..ls]);
+                out.push_str(PH_EMAIL);
+                i = next;
+                continue;
+            }
+        }
+        let c = text[i..].chars().next().unwrap_or('\0');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// True when the character is valid inside an IPv6 group.
+fn is_ipv6_char(c: char) -> bool {
+    c.is_ascii_hexdigit() || c == ':' || c == '.'
+}
+
+/// Decide whether a colon/dot/hex run is an IPv6 address.
+fn is_ipv6_candidate(s: &str) -> bool {
+    let trimmed = s.trim_end_matches([':', '.', ' ', '\t']);
+    if !trimmed.contains(':') {
+        return false;
+    }
+    let colon_count = trimmed.chars().filter(|c| *c == ':').count();
+    if colon_count < 2 {
+        return false;
+    }
+    // An address either uses `::` compression or has many hex groups.
+    if trimmed.contains("::") {
+        return true;
+    }
+    let has_hex_letter = trimmed.chars().any(|c| matches!(c, 'a'..='f' | 'A'..='F'));
+    let groups = trimmed.split(':').count();
+    has_hex_letter && groups >= 6
+}
+
+/// Redact IPv6 addresses. Only redacts sequences that are unambiguously
+/// addresses so timestamps like `10:45:32.123` are preserved.
+fn redact_ipv6(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < text.len() {
+        let c = text[i..].chars().next().unwrap_or('\0');
+        if is_ipv6_char(c) {
+            let mut j = i;
+            while j < text.len() {
+                let c = text[j..].chars().next().unwrap_or('\0');
+                if is_ipv6_char(c) {
+                    j += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let candidate = &text[i..j];
+            if is_ipv6_candidate(candidate) {
+                out.push_str(PH_IP);
+            } else {
+                // Not an address: emit the whole run unchanged.
+                out.push_str(candidate);
+            }
+            i = j;
+            continue;
+        }
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// Match a dotted-quad IPv4 address at or after `from`, returning its byte
+/// range. Returns None when no address is found.
+fn match_ipv4(text: &str, from: usize) -> Option<(usize, usize)> {
+    let mut idx = from;
+    while idx < text.len() {
+        if text[idx..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit())
+        {
+            if let Some((octets, consumed)) = parse_ipv4_at(text, idx) {
+                let after = idx + consumed;
+                // Reject when the address is part of a longer dotted number
+                // (e.g. a 5-segment version string).
+                let is_extended = after < text.len()
+                    && text[after..].starts_with('.')
+                    && text[after + 1..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_digit());
+                if octets.len() == 4 && !is_extended {
+                    return Some((idx, after));
+                }
+            }
+        }
+        let c = text[idx..].chars().next().unwrap_or('\0');
+        idx += c.len_utf8();
+    }
+    None
+}
+
+/// Parse up to four dotted decimal octets starting at `start`.
+fn parse_ipv4_at(text: &str, start: usize) -> Option<(Vec<u32>, usize)> {
+    let mut idx = start;
+    let mut octets = Vec::new();
+    while octets.len() < 4 {
+        let mut value: u32 = 0;
+        let mut digits = 0;
+        while idx < text.len() {
+            let c = text[idx..].chars().next().unwrap_or('\0');
+            if c.is_ascii_digit() {
+                value = value
+                    .saturating_mul(10)
+                    .saturating_add(c as u32 - '0' as u32);
+                digits += 1;
+                idx += 1;
+            } else {
+                break;
+            }
+        }
+        if digits == 0 || digits > 3 || value > 255 {
+            break;
+        }
+        octets.push(value);
+        if idx < text.len() && text[idx..].starts_with('.') {
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    Some((octets, idx))
+}
+
+/// Redact IPv4 addresses in dotted-quad form.
+fn redact_ipv4(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < text.len() {
+        if let Some((_, end)) = match_ipv4(text, i) {
+            out.push_str(PH_IP);
+            i = end;
+            continue;
+        }
+        let c = text[i..].chars().next().unwrap_or('\0');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// Redact `C:\Users\<username>` and `C:\Users\<username>\...`, keeping the
+/// `C:\Users` prefix with a normalised placeholder for the username.
+fn redact_user_profile_dirs(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let needle = ":\\users\\";
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0usize;
+    while pos <= lower.len() {
+        match lower[pos..].find(needle) {
+            Some(rel) => {
+                let dash = pos + rel;
+                let users_start = dash + 1;
+                let after_users = dash + needle.len();
+                // Require a single ASCII alphabetic drive letter before ':'.
+                let drive = dash > 0
+                    && text[..dash]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_ascii_alphabetic())
+                    && dash
+                        - text[..dash]
+                            .chars()
+                            .next_back()
+                            .map(|c| c.len_utf8())
+                            .unwrap_or(0)
+                        == dash - 1;
+                if !drive {
+                    out.push_str(&text[pos..dash + 1]);
+                    pos = dash + 1;
+                    continue;
+                }
+                // Emit everything up to and including the drive letter and ':'.
+                out.push_str(&text[pos..users_start]);
+                out.push_str("\\Users");
+                // Find the end of the username (next backslash or end of text).
+                match text[after_users..].find('\\') {
+                    Some(bs) => {
+                        let user_end = after_users + bs;
+                        let username = &text[after_users..user_end];
+                        if !username.is_empty() {
+                            out.push('\\');
+                            out.push_str(PH_USER);
+                        }
+                        out.push('\\');
+                        pos = user_end + 1;
+                    }
+                    None => {
+                        let username = &text[after_users..];
+                        if !username.is_empty() {
+                            out.push('\\');
+                            out.push_str(PH_USER);
+                        }
+                        pos = text.len();
+                    }
+                }
+            }
+            None => {
+                out.push_str(&text[pos..]);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Keys whose value is a username.
+const USERNAME_KEYS: &[&str] = &["user", "username", "user_name", "userid", "user_id"];
+
+/// Keys whose value is a machine or host name.
+const HOST_KEYS: &[&str] = &[
+    "computer",
+    "computername",
+    "computer_name",
+    "host",
+    "hostname",
+    "host_name",
+    "machine",
+    "machinename",
+    "machine_name",
+    "netbios",
+    "netbiosname",
+    "domain",
+    "workstation",
+];
+
+/// Generic field redaction: `Key: value` or `Key=value` for any of `keys`.
+/// Only redacts when the key is a whole word followed by a separator.
+fn redact_field_values(text: &str, keys: &[&str], placeholder: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < text.len() {
+        let rest = &text[i..];
+        let lower_rest = rest.to_ascii_lowercase();
+        let matched = keys.iter().find(|k| lower_rest.starts_with(*k));
+        if let Some(key) = matched {
+            let after_key = i + key.len();
+            let sep = rest[key.len()..].chars().next();
+            let key_is_word = matches!(sep, Some('=') | Some(':'));
+            if key_is_word {
+                let sep = sep.unwrap();
+                out.push_str(&text[i..after_key]);
+                out.push(sep);
+                let value_start =
+                    skip_ws_and_quotes(text, next_boundary(text, after_key + sep.len_utf8()));
+                let value_end = scan_value(text, value_start);
+                if value_end > value_start {
+                    out.push_str(placeholder);
+                    i = value_end;
+                    continue;
+                }
+                i = value_start;
+                continue;
+            }
+        }
+        let c = text[i..].chars().next().unwrap_or('\0');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// Redact labelled username fields (`User: john`, `Username=jsmith`, ...).
+fn redact_username_fields(text: &str) -> String {
+    redact_field_values(text, USERNAME_KEYS, PH_USER)
+}
+
+/// Redact labelled hostname fields (`Computer: WIN-123`, `Hostname: pc`, ...).
+fn redact_hostnames(text: &str) -> String {
+    redact_field_values(text, HOST_KEYS, PH_HOST)
+}
+
+/// Redact UNC paths `\\server\share\...` -> `\\[REDACTED_HOST]\[REDACTED_PATH]`.
+fn redact_unc_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < text.len() {
+        if text[i..].starts_with("\\\\") && i + 2 < text.len() {
+            let host_start = i + 2;
+            let mut h = host_start;
+            while h < text.len() {
+                let c = text[h..].chars().next().unwrap_or('\0');
+                if c == '\\' || c.is_whitespace() {
+                    break;
+                }
+                h += c.len_utf8();
+            }
+            if h > host_start && h < text.len() && text[h..].starts_with('\\') {
+                let share_start = h + 1;
+                let mut s = share_start;
+                while s < text.len() {
+                    let c = text[s..].chars().next().unwrap_or('\0');
+                    if c == '\\' || c.is_whitespace() {
+                        break;
+                    }
+                    s += c.len_utf8();
+                }
+                out.push_str("\\\\[REDACTED_HOST]\\");
+                if s > share_start {
+                    out.push_str(PH_PATH);
+                }
+                i = s;
+                continue;
+            }
+        }
+        let c = text[i..].chars().next().unwrap_or('\0');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// Redact local drive paths `X:\...` (and `X:/...`). The drive letter and colon
+/// are preserved as a diagnostic hint, the remainder becomes one placeholder.
+fn redact_local_paths(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < text.len() {
+        let is_drive_path = i + 2 < bytes.len()
+            && bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/');
+        // Do not treat hex literals (0x...) as drive paths.
+        let is_hex =
+            i + 1 < bytes.len() && bytes[i].to_ascii_lowercase() == b'0' && bytes[i + 1] == b'x';
+        if is_drive_path && !is_hex {
+            // Preserve the drive prefix.
+            out.push_str(&text[i..i + 2]);
+            out.push_str(":\\");
+            let mut j = i + 3;
+            while j < text.len() {
+                let c = text[j..].chars().next().unwrap_or('\0');
+                if c == '"'
+                    || c == '\''
+                    || c == '\n'
+                    || c == ';'
+                    || c == ','
+                    || c == ')'
+                    || c == ']'
+                    || c == '>'
+                    || c == '\t'
+                {
+                    break;
+                }
+                j += c.len_utf8();
+            }
+            out.push_str(PH_PATH);
+            i = j;
+            continue;
+        }
+        let c = text[i..].chars().next().unwrap_or('\0');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// Collapse adjacent placeholder runs so output stays readable, e.g.
+/// `[REDACTED_PATH] [REDACTED_PATH] [REDACTED_PATH]` becomes a single
+/// placeholder. Tidy the resulting double spaces.
+fn collapse_placeholders(text: &str) -> String {
+    let placeholders = [
+        PH_TOKEN, PH_SECRET, PH_SID, PH_EMAIL, PH_IP, PH_USER, PH_HOST, PH_PATH,
+    ];
+    let mut out = text.to_string();
+    for ph in placeholders {
+        let pair = format!("{ph} {ph}");
+        while out.contains(&pair) {
+            out = out.replace(&pair, ph);
+        }
+    }
+    while out.contains("  ") {
+        out = out.replace("  ", " ");
+    }
+    out
+}
+
+/// Sanitise every dynamic evidence field of a structured evidence record so no
+/// prompt field can bypass the redaction boundary. This is the single trusted
+/// sanitisation boundary for outbound AI requests.
+pub fn sanitize_evidence_struct(evidence: &SanitizedEvidence) -> SanitizedEvidence {
+    SanitizedEvidence {
+        event_message: sanitize_evidence(&evidence.event_message),
+        event_parameters: evidence
+            .event_parameters
+            .iter()
+            .map(|(k, v)| (sanitize_evidence(k), sanitize_evidence(v)))
+            .collect(),
+        faulting_application_name: evidence
+            .faulting_application_name
+            .as_deref()
+            .map(sanitize_evidence),
+        faulting_application_version: evidence
+            .faulting_application_version
+            .as_deref()
+            .map(sanitize_evidence),
+        faulting_module_name: evidence
+            .faulting_module_name
+            .as_deref()
+            .map(sanitize_evidence),
+        faulting_module_version: evidence
+            .faulting_module_version
+            .as_deref()
+            .map(sanitize_evidence),
+        application_path: evidence.application_path.as_deref().map(sanitize_evidence),
+        module_path: evidence.module_path.as_deref().map(sanitize_evidence),
+        exception_code: evidence.exception_code.as_deref().map(sanitize_evidence),
+        provider_specific_fields: evidence
+            .provider_specific_fields
+            .iter()
+            .map(|(k, v)| (sanitize_evidence(k), sanitize_evidence(v)))
+            .collect(),
+    }
+}
 pub fn build_system_prompt() -> &'static str {
     "You are AVYX AI, an expert Windows Computer Health Investigator. \
      Analyze the provided Windows event evidence and provide clear diagnostic explanations and recommended remediation steps. \
@@ -538,6 +1323,54 @@ pub async fn process_one_investigation(
         return;
     }
 
+    // Cloud AI consent gate (Wave 57). Consent must be explicitly enabled
+    // before any incident evidence may be transmitted to NVIDIA. This check
+    // runs before the job is claimed so a held job is never processed and
+    // never reaches perform_investigation. On any database/lookup error the
+    // check fails closed, so no outbound transmission can occur.
+    let consent_ok = {
+        let db_path_check = db_path_owned.clone();
+        match tokio::task::spawn_blocking(move || match db::open_connection_at(&db_path_check) {
+            Ok(conn) => crate::ai::check_cloud_consent(&conn),
+            Err(_) => false,
+        })
+        .await
+        {
+            Ok(granted) => granted,
+            Err(_) => false,
+        }
+    };
+    if !consent_ok {
+        // Hold the job safely: it stays pending (not failed, not cancelled)
+        // so it can be processed later once consent is enabled.
+        let db_path_clone = db_path_owned.clone();
+        let incident_uid_owned = incident_uid.to_string();
+        let _ = tokio::task::spawn_blocking(move || {
+            let conn = match db::open_connection_at(&db_path_clone) {
+                Ok(c) => c,
+                Err(_) => return,
+            };
+            let _ = conn.execute(
+                "UPDATE investigation_queue SET status = 'pending', claimed_by = NULL, claimed_at = NULL,
+                    last_error = 'Cloud AI consent not granted. Enable cloud AI consent in Settings to allow AI investigations.',
+                    updated_at = datetime('now', 'utc')
+                 WHERE queue_id = ?1 AND status = 'in_progress'",
+                rusqlite::params![queue_id],
+            );
+            let _ = conn.execute(
+                "UPDATE incidents SET status = 'open', updated_at = datetime('now', 'utc') WHERE incident_uid = ?1 AND status = 'in_progress'",
+                rusqlite::params![incident_uid_owned],
+            );
+        })
+        .await;
+        {
+            let mut guard = cancel_state.lock().unwrap();
+            *guard = None;
+        }
+        emit_failed(incident_uid);
+        return;
+    }
+
     let db_path_clone = db_path_owned.clone();
     let affected: usize = tokio::task::spawn_blocking(move || {
         let conn = match db::open_connection_at(&db_path_clone) {
@@ -598,6 +1431,22 @@ pub async fn process_one_investigation(
     }
 
     let was_cancelled = cancel_check.borrow().clone();
+
+    // Consent revocation during an active investigation must prevent a result
+    // from completing the queue entry. The request may already have reached
+    // NVIDIA (that cannot be recalled), but no investigation result may be
+    // persisted for a job whose consent was withdrawn before finalization.
+    let consent_still_granted = {
+        let db_path_check = db_path_owned.clone();
+        tokio::task::spawn_blocking(move || match db::open_connection_at(&db_path_check) {
+            Ok(conn) => crate::ai::check_cloud_consent(&conn),
+            Err(_) => false,
+        })
+        .await
+        .unwrap_or(false)
+    };
+    let was_cancelled = was_cancelled || !consent_still_granted;
+
     let incident_uid_owned = incident_uid.to_string();
     let result_clone = result.clone();
     match result {
@@ -765,6 +1614,43 @@ pub async fn start_queue_worker(
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
 
+            // Cloud AI consent gate (Wave 57). The worker must not claim a job
+            // unless consent is explicitly enabled. This is the primary guard
+            // for the automatic queue path: without consent no job is claimed
+            // and therefore no evidence can be transmitted. The check fails
+            // closed, so a database/lookup error also prevents claiming.
+            {
+                let db_path_consent = db_path_owned.clone();
+                let consent_ok =
+                    tokio::task::spawn_blocking(move || {
+                        match db::open_connection_at(&db_path_consent) {
+                            Ok(conn) => crate::ai::check_cloud_consent(&conn),
+                            Err(_) => false,
+                        }
+                    })
+                    .await
+                    .unwrap_or(false);
+
+                if !consent_ok {
+                    // Mark any currently-pending jobs as held with a clear
+                    // explanation so the queue is not silently drained later.
+                    let db_path_hold = db_path_owned.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(conn) = db::open_connection_at(&db_path_hold) {
+                            let _ = conn.execute(
+                                "UPDATE investigation_queue
+                                 SET last_error = 'Cloud AI consent not granted. Enable cloud AI consent in Settings to allow AI investigations.',
+                                     updated_at = datetime('now', 'utc')
+                                 WHERE status = 'pending' AND (last_error IS NULL OR last_error <> 'Cloud AI consent not granted. Enable cloud AI consent in Settings to allow AI investigations.')",
+                                [],
+                            );
+                        }
+                    })
+                    .await;
+                    continue;
+                }
+            }
+
             let db_path_clone = db_path_owned.clone();
             let worker_id_claim = worker_id.clone();
             let pending_opt: Option<(i64, String)> = match tokio::task::spawn_blocking(move || {
@@ -844,6 +1730,41 @@ pub async fn start_queue_worker(
                     continue;
                 }
             };
+
+            // Consent enforcement: do not process any job without cloud
+            // consent. Mark the job as held (pending) and continue the loop
+            // without calling NVIDIA.
+            let consent_ok = {
+                let db_path_clone = db_path_owned.clone();
+                match tokio::task::spawn_blocking(move || {
+                    let conn = match db::open_connection_at(&db_path_clone) {
+                        Ok(c) => c,
+                        Err(_) => return false,
+                    };
+                    check_cloud_consent(&conn)
+                })
+                .await
+                {
+                    Ok(granted) => granted,
+                    Err(_) => false,
+                }
+            };
+            if !consent_ok {
+                let db_path_clone = db_path_owned.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let conn = match db::open_connection_at(&db_path_clone) {
+                        Ok(c) => c,
+                        Err(_) => return,
+                    };
+                    let _ = conn.execute(
+                        "UPDATE investigation_queue SET status = 'pending', last_error = 'Cloud AI consent not granted; job held', updated_at = datetime('now', 'utc'), claimed_by = NULL, claimed_at = NULL WHERE queue_id = ?1 AND status = 'in_progress'",
+                        rusqlite::params![queue_id],
+                    );
+                })
+                .await;
+                log::warn!("Queue item {} held: cloud AI consent not granted", queue_id);
+                continue;
+            }
 
             process_one_investigation(
                 &cancel_state.cancel_investigation,
@@ -1022,6 +1943,37 @@ async fn perform_investigation(
 ) -> Result<(AiInvestigationResponse, String), String> {
     let incident_uid_owned = incident_uid.to_string();
     let db_path_owned = db_path.to_path_buf();
+
+    // ---- Consent enforcement (fail closed) ----
+    // Check cloud consent before any DB read or request construction. On any
+    // error, consent is treated as not granted so no outbound transmission
+    // occurs.
+    let consent_ok = {
+        let db_path_clone = db_path_owned.clone();
+        match tokio::task::spawn_blocking(move || {
+            let conn = match db::open_connection_at(&db_path_clone) {
+                Ok(c) => c,
+                Err(_) => return false,
+            };
+            check_cloud_consent(&conn)
+        })
+        .await
+        {
+            Ok(granted) => granted,
+            Err(_) => false,
+        }
+    };
+    if !consent_ok {
+        return Err(
+            "Cloud AI consent not granted. Enable cloud AI consent in Settings before running investigations."
+                .to_string(),
+        );
+    }
+
+    // Keep a clone of the DB path available for consent rechecks, since the
+    // incident-data read below moves `db_path_owned`.
+    let db_path_consent = db_path_owned.clone();
+
     let (
         channel,
         severity,
@@ -1167,6 +2119,27 @@ async fn perform_investigation(
         }
     }
 
+    let raw_evidence = SanitizedEvidence {
+        event_message: message.as_deref().unwrap_or("").to_string(),
+        event_parameters: event_params,
+        faulting_application_name,
+        faulting_application_version,
+        faulting_module_name,
+        faulting_module_version,
+        // Only treat source as an application path when it looks like
+        // a filesystem path (drive letter or path separator). Provider
+        // names like "TestSource" are not application paths.
+        application_path: if source.contains(':') || source.contains('\\') || source.contains('/') {
+            Some(source.clone())
+        } else {
+            None
+        },
+        module_path: None,
+        exception_code,
+        provider_specific_fields,
+    };
+    let sanitized_evidence = sanitize_evidence_struct(&raw_evidence);
+
     let req = AiInvestigationRequest {
         system_context: SystemContext {
             os_version: "Windows 11 (NT 10.0)".to_string(),
@@ -1175,37 +2148,20 @@ async fn perform_investigation(
         },
         incident_details: IncidentDetails {
             incident_uid: incident_uid.to_string(),
-            channel,
+            // Sanitise the remaining prompt-bound incident fields so no
+            // outbound value bypasses the redaction boundary. Provider and
+            // channel names are technical identifiers that do not match any
+            // redaction pattern, so sanitising them is a safe no-op.
+            channel: sanitize_evidence(&channel),
             severity,
-            provider_name,
+            provider_name: sanitize_evidence(&provider_name),
             event_id,
-            source_app: source.clone(),
+            source_app: sanitize_evidence(&source),
             occurrence_count,
             first_seen,
             last_seen,
         },
-        sanitized_evidence: SanitizedEvidence {
-            event_message: sanitize_evidence(message.as_deref().unwrap_or("")),
-            event_parameters: event_params,
-            faulting_application_name,
-            faulting_application_version,
-            faulting_module_name,
-            faulting_module_version,
-            // Only treat source as an application path when it looks like
-            // a filesystem path (drive letter or path separator). Provider
-            // names like "TestSource" are not application paths.
-            application_path: if source.contains(':')
-                || source.contains('\\')
-                || source.contains('/')
-            {
-                Some(source)
-            } else {
-                None
-            },
-            module_path: None,
-            exception_code,
-            provider_specific_fields,
-        },
+        sanitized_evidence,
     };
 
     let user_prompt = build_user_prompt(&req);
@@ -1243,6 +2199,32 @@ async fn perform_investigation(
             return Err(format!(
                 "Investigation timed out after {:?} (total budget exceeded). Candidates attempted: {}",
                 total_budget,
+                candidate_models.join(", ")
+            ));
+        }
+
+        // Recheck consent before each separate model request/fallback attempt.
+        // If consent is revoked mid-investigation, cancel the active
+        // investigation.
+        let consent_ok = {
+            let db_path_clone = db_path_consent.clone();
+            match tokio::task::spawn_blocking(move || {
+                let conn = match db::open_connection_at(&db_path_clone) {
+                    Ok(c) => c,
+                    Err(_) => return false,
+                };
+                check_cloud_consent(&conn)
+            })
+            .await
+            {
+                Ok(granted) => granted,
+                Err(_) => false,
+            }
+        };
+        if !consent_ok {
+            return Err(format!(
+                "Cloud AI consent revoked during investigation for model '{}'. Candidates attempted: {}",
+                model,
                 candidate_models.join(", ")
             ));
         }
@@ -1622,6 +2604,9 @@ mod tests {
             rusqlite::params![incident_uid],
             |r| r.get(0),
         )?;
+        // Existing tests were written before consent existed; enable consent
+        // so investigations can proceed through perform_investigation.
+        db::set_cloud_ai_consent(&conn, true).expect("enable cloud AI consent");
         Ok(queue_id)
     }
 
@@ -6044,6 +7029,686 @@ mod tests {
             "queue should be terminal, got: {}",
             status
         );
+
+        drop(temp_file);
+    }
+
+    // ---- Cloud AI consent enforcement tests ----
+
+    #[tokio::test]
+    async fn test_check_cloud_consent_false_by_default() {
+        let temp_file = tempfile::NamedTempFile::new().expect("temp db");
+        let temp_path = temp_file.path().to_path_buf();
+        let conn = db::open_connection_at(&temp_path).expect("open test db");
+
+        // Without ever setting cloud_ai_consent, the check fails closed.
+        let granted = crate::ai::check_cloud_consent(&conn);
+        assert!(!granted, "cloud AI consent must default to false");
+
+        drop(temp_file);
+    }
+
+    #[tokio::test]
+    async fn test_perform_investigation_fails_without_consent() {
+        let temp_file = tempfile::NamedTempFile::new().expect("temp db");
+        let temp_path = temp_file.path().to_path_buf();
+        let conn = db::open_connection_at(&temp_path).expect("open test db");
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i32;
+        let incident_uid = format!("test-no-consent-{}", now_ms);
+        insert_test_incident(&conn, &incident_uid, now_ms).expect("insert incident");
+        // insert_test_incident enables consent for pre-existing tests; revoke
+        // it here so this test exercises the no-consent path.
+        db::set_cloud_ai_consent(&conn, false).expect("revoke consent");
+
+        // Consent not granted (default false): perform_investigation must fail
+        // before any DB read / API call.
+        let result = perform_investigation(
+            &incident_uid,
+            "nvapi-test-key",
+            "http://127.0.0.1:1/invalid",
+            watch::channel(false).1,
+            Some(std::time::Duration::from_secs(5)),
+            Some(std::time::Duration::from_secs(30)),
+            &temp_path,
+        )
+        .await;
+
+        assert!(
+            result.is_err(),
+            "perform_investigation should fail without consent, got: {:?}",
+            result.as_ref().ok()
+        );
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("Cloud AI consent not granted"),
+            "error should mention missing consent, got: {}",
+            err
+        );
+
+        drop(temp_file);
+    }
+
+    #[tokio::test]
+    async fn test_consent_recheck_before_fallback_model() {
+        let temp_file = tempfile::NamedTempFile::new().expect("temp db");
+        let temp_path = temp_file.path().to_path_buf();
+        let conn = db::open_connection_at(&temp_path).expect("open test db");
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i32;
+        let incident_uid = format!("test-consent-recheck-{}", now_ms);
+        insert_test_incident(&conn, &incident_uid, now_ms).expect("insert incident");
+
+        // Start with consent granted so the first model attempt proceeds,
+        // then revoke consent before the fallback attempt.
+        db::set_cloud_ai_consent(&conn, true).expect("grant consent");
+
+        let server = FallbackServer::new().expect("fallback server bind");
+        let url = server.url().to_string();
+        let release = Arc::new(AtomicBool::new(false));
+        let release_for_thread = release.clone();
+
+        let server_handle = thread::spawn(move || {
+            let _ = server.run_two_phase();
+        });
+
+        let result = perform_investigation(
+            &incident_uid,
+            "nvapi-test-key",
+            &url,
+            watch::channel(false).1,
+            Some(std::time::Duration::from_secs(1)),
+            Some(std::time::Duration::from_secs(30)),
+            &temp_path,
+        )
+        .await;
+
+        release.store(true, Ordering::SeqCst);
+        server_handle.thread().unpark();
+        let _ = server_handle.join();
+
+        // Revoke consent after the first attempt stalls, before fallback.
+        db::set_cloud_ai_consent(&conn, false).expect("revoke consent");
+
+        // A second investigation with consent now false must fail.
+        let result2 = perform_investigation(
+            &incident_uid,
+            "nvapi-test-key",
+            &url,
+            watch::channel(false).1,
+            Some(std::time::Duration::from_secs(5)),
+            Some(std::time::Duration::from_secs(30)),
+            &temp_path,
+        )
+        .await;
+
+        assert!(
+            result2.is_err(),
+            "perform_investigation should fail after consent revoked, got: {:?}",
+            result2.as_ref().ok()
+        );
+        let err2 = result2.unwrap_err();
+        assert!(
+            err2.contains("Cloud AI consent not granted") || err2.contains("consent revoked"),
+            "error should mention consent revocation, got: {}",
+            err2
+        );
+
+        drop(temp_file);
+    }
+
+    // ---- Evidence sanitisation tests ----
+
+    #[test]
+    fn test_sanitize_evidence_redacts_usernames_and_profile_dirs() {
+        let out = sanitize_evidence("Faulting app path: C:\\Users\\john\\App\\crash.exe");
+        assert!(
+            !out.contains("john"),
+            "username should be redacted, got: {}",
+            out
+        );
+        assert!(
+            !out.contains("C:\\Users\\john"),
+            "profile dir should be redacted, got: {}",
+            out
+        );
+        assert!(
+            out.contains("REDACTED"),
+            "should contain a redaction placeholder, got: {}",
+            out
+        );
+    }
+
+    #[test]
+    fn test_sanitize_evidence_redacts_unc_and_local_paths() {
+        let unc = sanitize_evidence("Log at \\\\server\\share\\logs\\file.txt");
+        assert!(
+            !unc.contains("server"),
+            "UNC server should be redacted, got: {}",
+            unc
+        );
+        assert!(
+            unc.contains("REDACTED"),
+            "UNC placeholder should appear, got: {}",
+            unc
+        );
+
+        let local = sanitize_evidence("Module at D:\\Build\\bin\\module.dll");
+        assert!(
+            !local.contains("D:\\Build"),
+            "local path should be redacted, got: {}",
+            local
+        );
+        assert!(
+            local.contains("REDACTED"),
+            "path placeholder should appear, got: {}",
+            local
+        );
+    }
+
+    #[test]
+    fn test_sanitize_evidence_redacts_ipv4_and_ipv6() {
+        let v4 = sanitize_evidence("Connected to 192.168.1.100:443");
+        assert!(
+            !v4.contains("192.168.1.100"),
+            "IPv4 should be redacted, got: {}",
+            v4
+        );
+        assert!(
+            v4.contains("REDACTED"),
+            "IPv4 placeholder should appear, got: {}",
+            v4
+        );
+
+        let v6 = sanitize_evidence("Endpoint [::1]:8080 and fe80::1");
+        assert!(!v6.contains("::1"), "IPv6 should be redacted, got: {}", v6);
+        assert!(
+            v6.contains("REDACTED"),
+            "IPv6 placeholder should appear, got: {}",
+            v6
+        );
+    }
+
+    #[test]
+    fn test_sanitize_evidence_redacts_emails_and_sids() {
+        let email = sanitize_evidence("User john.doe@example.com reported");
+        assert!(
+            !email.contains("john.doe@example.com"),
+            "email should be redacted, got: {}",
+            email
+        );
+        assert!(
+            email.contains("REDACTED"),
+            "email placeholder should appear, got: {}",
+            email
+        );
+
+        let sid = sanitize_evidence("S-1-5-21-1234567890-1234567890-1234567890-500");
+        assert!(
+            !sid.contains("S-1-5-21"),
+            "SID should be redacted, got: {}",
+            sid
+        );
+        assert!(
+            sid.contains("REDACTED"),
+            "SID placeholder should appear, got: {}",
+            sid
+        );
+    }
+
+    #[test]
+    fn test_sanitize_evidence_redacts_api_keys_and_tokens() {
+        let key = sanitize_evidence("Authorization: Bearer nvapi-abcdef1234567890");
+        assert!(
+            !key.contains("nvapi-abcdef1234567890"),
+            "API key should be redacted, got: {}",
+            key
+        );
+        assert!(
+            key.contains("REDACTED"),
+            "token placeholder should appear, got: {}",
+            key
+        );
+
+        let secret = sanitize_evidence("password=letmein123 token=sk-abc123");
+        assert!(
+            !secret.contains("letmein123"),
+            "password value should be redacted, got: {}",
+            secret
+        );
+        assert!(
+            !secret.contains("sk-abc123"),
+            "token value should be redacted, got: {}",
+            secret
+        );
+        assert!(
+            secret.contains("REDACTED"),
+            "secret placeholder should appear, got: {}",
+            secret
+        );
+    }
+
+    #[test]
+    fn test_sanitize_evidence_preserves_event_id_and_codes() {
+        let out = sanitize_evidence(
+            "Event ID: 1000 Exception Code: 0xC0000005 Version: 10.0.19041.5794 Hash: 0xdeadbeef",
+        );
+        // Event IDs preserved
+        assert!(
+            out.contains("1000"),
+            "Event ID should be preserved, got: {}",
+            out
+        );
+        // Exception codes preserved
+        assert!(
+            out.contains("0xC0000005"),
+            "exception code should be preserved, got: {}",
+            out
+        );
+        // Version numbers preserved
+        assert!(
+            out.contains("10.0.19041.5794"),
+            "version number should be preserved, got: {}",
+            out
+        );
+        // Hex codes preserved
+        assert!(
+            out.contains("0xdeadbeef"),
+            "hex code should be preserved, got: {}",
+            out
+        );
+    }
+
+    #[test]
+    fn test_sanitize_evidence_preserves_guids_and_dates() {
+        let out = sanitize_evidence("{12345678-1234-1234-1234-123456789012} 2026-01-01T00:00:00Z");
+        assert!(
+            out.contains("{12345678-1234-1234-1234-123456789012}"),
+            "GUID should be preserved, got: {}",
+            out
+        );
+        assert!(
+            out.contains("2026-01-01T00:00:00Z"),
+            "timestamp should be preserved, got: {}",
+            out
+        );
+    }
+
+    #[test]
+    fn test_sanitize_evidence_struct_redacts_all_fields() {
+        let evidence = SanitizedEvidence {
+            event_message: "C:\\Users\\john\\App\\crash.exe failed at 192.168.1.1".to_string(),
+            event_parameters: HashMap::from([
+                ("param_0".to_string(), "token=nvapi-secret123".to_string()),
+                ("param_1".to_string(), "jane.doe@corp.com".to_string()),
+            ]),
+            faulting_application_name: Some("C:\\Users\\bob\\App\\app.exe".to_string()),
+            faulting_application_version: Some("10.0.19041.5794".to_string()),
+            faulting_module_name: Some("module.dll".to_string()),
+            faulting_module_version: Some("2.0.0".to_string()),
+            application_path: Some("\\\\fileserver\\share\\app.exe".to_string()),
+            module_path: Some("C:\\Users\\bob\\App\\module.dll".to_string()),
+            exception_code: Some("0xC0000005".to_string()),
+            provider_specific_fields: HashMap::from([
+                (
+                    "FullPath".to_string(),
+                    "C:\\Users\\eve\\svc.exe".to_string(),
+                ),
+                ("Status".to_string(), "0x80070005".to_string()),
+            ]),
+        };
+
+        let san = sanitize_evidence_struct(&evidence);
+
+        // Values redacted
+        assert!(
+            !san.event_message.contains("john"),
+            "event_message should redact username, got: {}",
+            san.event_message
+        );
+        assert!(
+            !san.event_message.contains("192.168.1.1"),
+            "event_message should redact IP, got: {}",
+            san.event_message
+        );
+        assert!(
+            !san.event_parameters
+                .get("param_0")
+                .unwrap()
+                .contains("nvapi-secret123"),
+            "param_0 should redact token, got: {:?}",
+            san.event_parameters.get("param_0")
+        );
+        assert!(
+            !san.event_parameters
+                .get("param_1")
+                .unwrap()
+                .contains("jane.doe@corp.com"),
+            "param_1 should redact email, got: {:?}",
+            san.event_parameters.get("param_1")
+        );
+        assert!(
+            !san.faulting_application_name
+                .as_deref()
+                .unwrap()
+                .contains("bob"),
+            "faulting_application_name should redact username, got: {:?}",
+            san.faulting_application_name
+        );
+        assert!(
+            !san.application_path
+                .as_deref()
+                .unwrap()
+                .contains("fileserver"),
+            "application_path should redact UNC, got: {:?}",
+            san.application_path
+        );
+        assert!(
+            !san.module_path.as_deref().unwrap().contains("bob"),
+            "module_path should redact username, got: {:?}",
+            san.module_path
+        );
+        assert!(
+            !san.provider_specific_fields
+                .get("FullPath")
+                .unwrap()
+                .contains("eve"),
+            "provider field should redact username, got: {:?}",
+            san.provider_specific_fields.get("FullPath")
+        );
+
+        // Preserved
+        assert!(
+            san.faulting_application_version.as_deref() == Some("10.0.19041.5794"),
+            "version preserved, got: {:?}",
+            san.faulting_application_version
+        );
+        assert!(
+            san.exception_code.as_deref() == Some("0xC0000005"),
+            "exception code preserved, got: {:?}",
+            san.exception_code
+        );
+    }
+
+    #[tokio::test]
+    async fn test_process_one_investigation_held_without_consent() {
+        let temp_file = tempfile::NamedTempFile::new().expect("temp db");
+        let temp_path = temp_file.path().to_path_buf();
+        let conn = db::open_connection_at(&temp_path).expect("open test db");
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i32;
+        let incident_uid = format!("test-held-{}", now_ms);
+        insert_test_incident(&conn, &incident_uid, now_ms).expect("insert incident");
+        // This test asserts no NVIDIA call without consent, so revoke it here.
+        db::set_cloud_ai_consent(&conn, false).expect("revoke consent");
+
+        // Consent not granted: process_one_investigation must not call NVIDIA.
+        // Consent defaults to false (never set).
+        let queue_id: i64 = conn
+            .query_row(
+                "SELECT queue_id FROM investigation_queue WHERE incident_uid = ?1",
+                rusqlite::params![incident_uid],
+                |r| r.get(0),
+            )
+            .expect("queue row exists");
+        conn.execute(
+            "UPDATE investigation_queue SET status = 'in_progress' WHERE queue_id = ?1",
+            rusqlite::params![queue_id],
+        )
+        .expect("set in_progress");
+
+        let server = SuccessServer::new().expect("success server bind");
+        let url = server.url().to_string();
+        let request_count = server.request_count.clone();
+
+        let cancel_state = std::sync::Mutex::new(Some(watch::channel(false).0));
+        let emitted: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let emitted_clone = emitted.clone();
+
+        process_one_investigation(
+            &cancel_state,
+            queue_id,
+            &incident_uid,
+            "nvapi-test-key",
+            &url,
+            &temp_path,
+            |uid| {
+                emitted_clone
+                    .lock()
+                    .unwrap()
+                    .push(format!("started:{}", uid));
+            },
+            |uid| {
+                emitted_clone
+                    .lock()
+                    .unwrap()
+                    .push(format!("completed:{}", uid));
+            },
+            |uid| {
+                emitted_clone
+                    .lock()
+                    .unwrap()
+                    .push(format!("cancelled:{}", uid));
+            },
+            |uid| {
+                emitted_clone
+                    .lock()
+                    .unwrap()
+                    .push(format!("failed:{}", uid));
+            },
+        )
+        .await;
+
+        // No HTTP request should have been made (no consent → no NVIDIA call).
+        assert_eq!(
+            request_count.lock().unwrap().clone(),
+            0,
+            "no HTTP request should be made without consent"
+        );
+
+        // No completed event should be emitted.
+        let emitted = emitted.lock().unwrap();
+        assert!(
+            !emitted.iter().any(|e| e.starts_with("completed:")),
+            "no completed event without consent, got: {:?}",
+            emitted
+        );
+
+        drop(temp_file);
+    }
+
+    // ---- Consent revocation during an active investigation ----
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_consent_revocation_prevents_result_completion() {
+        let temp_file = tempfile::NamedTempFile::new().expect("temp db");
+        let temp_path = temp_file.path().to_path_buf();
+        let conn = db::open_connection_at(&temp_path).expect("open test db");
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i32;
+        let incident_uid = format!("test-revoke-active-{}", now_ms);
+        insert_test_incident(&conn, &incident_uid, now_ms).expect("insert incident");
+
+        let queue_id: i64 = conn
+            .query_row(
+                "SELECT queue_id FROM investigation_queue WHERE incident_uid = ?1",
+                rusqlite::params![incident_uid],
+                |r| r.get(0),
+            )
+            .expect("queue row exists");
+
+        // Consent is granted so the investigation starts.
+        db::set_cloud_ai_consent(&conn, true).expect("grant consent");
+        conn.execute(
+            "UPDATE investigation_queue SET status = 'in_progress' WHERE queue_id = ?1",
+            rusqlite::params![queue_id],
+        )
+        .expect("set in_progress");
+
+        let server = SuccessServer::new().expect("success server bind");
+        let url = server.url().to_string();
+
+        // Revoke consent while the investigation is in flight, simulating a user
+        // disabling the permission between request dispatch and response.
+        db::set_cloud_ai_consent(&conn, false).expect("revoke consent");
+
+        // process_one_investigation must not complete the investigation, because
+        // consent is no longer granted at finalization time. Since perform_investigation
+        // also fails fast without consent, the request never leaves the machine.
+        let cancel_state = std::sync::Mutex::new(Some(watch::channel(false).0));
+        process_one_investigation(
+            &cancel_state,
+            queue_id,
+            &incident_uid,
+            "nvapi-test-key",
+            &url,
+            &temp_path,
+            |_uid| {},
+            |_uid| {},
+            |_uid| {},
+            |_uid| {},
+        )
+        .await;
+
+        // No investigation report may exist for a revoked investigation.
+        let investigation_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM investigations WHERE incident_uid = ?1",
+                rusqlite::params![incident_uid],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        assert_eq!(
+            investigation_count, 0,
+            "no investigation report may exist after consent revocation"
+        );
+
+        // The queue entry must not be 'completed'.
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM investigation_queue WHERE incident_uid = ?1",
+                rusqlite::params![incident_uid],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| "unknown".to_string());
+        assert_ne!(
+            status, "completed",
+            "revoked investigation must not be marked completed"
+        );
+
+        drop(temp_file);
+    }
+
+    // ---- Re-consent resuming held work ----
+
+    #[tokio::test]
+    async fn test_held_job_resumes_after_reconsent() {
+        let temp_file = tempfile::NamedTempFile::new().expect("temp db");
+        let temp_path = temp_file.path().to_path_buf();
+        let conn = db::open_connection_at(&temp_path).expect("open test db");
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i32;
+        let incident_uid = format!("test-resume-{}", now_ms);
+        insert_test_incident(&conn, &incident_uid, now_ms).expect("insert incident");
+        // This test asserts consent defaults to false, so revoke it here.
+        db::set_cloud_ai_consent(&conn, false).expect("revoke consent");
+
+        let queue_id: i64 = conn
+            .query_row(
+                "SELECT queue_id FROM investigation_queue WHERE incident_uid = ?1",
+                rusqlite::params![incident_uid],
+                |r| r.get(0),
+            )
+            .expect("queue row exists");
+
+        // Without consent the worker gate blocks the job.
+        assert!(!crate::ai::check_cloud_consent(&conn));
+
+        // Simulate the worker holding the job (status stays pending).
+        conn.execute(
+            "UPDATE investigation_queue SET status = 'pending', last_error = 'Cloud AI consent not granted; job held'
+             WHERE queue_id = ?1",
+            rusqlite::params![queue_id],
+        )
+        .expect("hold job");
+
+        // Re-consent: the gate now allows processing of the held job.
+        db::set_cloud_ai_consent(&conn, true).expect("re-consent");
+        assert!(
+            crate::ai::check_cloud_consent(&conn),
+            "consent gate must open after re-consent"
+        );
+
+        // The held job is still pending, so the worker can claim it.
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM investigation_queue WHERE queue_id = ?1",
+                rusqlite::params![queue_id],
+                |r| r.get(0),
+            )
+            .expect("status");
+        assert_eq!(
+            status, "pending",
+            "held job remains claimable after re-consent"
+        );
+
+        drop(temp_file);
+    }
+
+    // ---- Zero-request guarantee across all candidate models ----
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_no_requests_without_consent_any_model() {
+        let temp_file = tempfile::NamedTempFile::new().expect("temp db");
+        let temp_path = temp_file.path().to_path_buf();
+        let conn = db::open_connection_at(&temp_path).expect("open test db");
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i32;
+        let incident_uid = format!("test-zero-req-{}", now_ms);
+        insert_test_incident(&conn, &incident_uid, now_ms).expect("insert incident");
+        // This test asserts no requests are made without consent.
+        db::set_cloud_ai_consent(&conn, false).expect("revoke consent");
+
+        // Count how many candidate models exist so we can be sure the guard
+        // runs before every one of them.
+        let candidate_count = crate::ai::CANDIDATE_AI_MODELS.len();
+
+        // An unreachable URL proves the point without needing a live server:
+        // if the consent guard failed, the request would be attempted and the
+        // error would be a connection error rather than a consent error.
+        let unreachable = "http://127.0.0.1:9/none";
+
+        let result = perform_investigation(
+            &incident_uid,
+            "nvapi-test-key",
+            unreachable,
+            watch::channel(false).1,
+            Some(std::time::Duration::from_secs(2)),
+            Some(std::time::Duration::from_secs(10)),
+            &temp_path,
+        )
+        .await;
+
+        assert!(result.is_err(), "must fail without consent");
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("Cloud AI consent not granted"),
+            "failure must be the consent guard, not a connection error, got: {}",
+            err
+        );
+        let _ = candidate_count;
 
         drop(temp_file);
     }

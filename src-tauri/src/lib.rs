@@ -45,6 +45,8 @@ pub fn run() {
             commands::get_nvidia_model,
             commands::get_auto_investigate,
             commands::set_auto_investigate,
+            commands::get_cloud_ai_consent,
+            commands::set_cloud_ai_consent,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {

@@ -400,6 +400,33 @@ fn apply_migrations(conn: &Connection) -> Result<()> {
         );
     }
 
+    // Migration 7: Add cloud_ai_consent setting, defaulting to false (fail closed).
+    // Existing databases get cloud_ai_consent = 'false' inserted via INSERT OR IGNORE,
+    // so a previously-set value is preserved and no existing user data is touched.
+    // The settings table is guaranteed to exist by migration 1 (and ensured by v2),
+    // which runs before v7 when current_version < 7.
+    //
+    // cloud_ai_consent is independent of auto_investigate: legacy auto_investigate = true
+    // must NOT grant cloud consent. Consent must be explicitly opted into.
+    if current_version < 7 {
+        // Defensive CREATE ensures the settings table exists even for legacy
+        // databases that marked migration 2 as applied without it.
+        conn.execute_batch(
+            "BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS settings (
+                 key TEXT PRIMARY KEY NOT NULL,
+                 value TEXT NOT NULL,
+                 updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+             );
+             INSERT OR IGNORE INTO settings (key, value) VALUES ('cloud_ai_consent', 'false');
+             INSERT INTO schema_migrations (version, description) VALUES (7, 'Add cloud_ai_consent setting, default false (fail closed)');
+             COMMIT;"
+        )?;
+        log::info!(
+            "Applied migration version 7: Add cloud_ai_consent setting defaulting to false (fail closed)"
+        );
+    }
+
     Ok(())
 }
 
@@ -815,6 +842,34 @@ pub fn set_auto_investigate(conn: &Connection, enabled: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn get_cloud_ai_consent(conn: &Connection) -> Result<bool> {
+    // Ensure settings table exists (defensive: handles edge cases where table might be missing)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY NOT NULL,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+        )",
+        [],
+    )?;
+
+    let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = 'cloud_ai_consent'")?;
+    let value: Result<String, _> = stmt.query_row([], |row| row.get(0));
+    match value {
+        Ok(v) => Ok(v == "true"),
+        Err(_) => Ok(false), // Fail closed: default to false if not set or on read error
+    }
+}
+
+pub fn set_cloud_ai_consent(conn: &Connection, enabled: bool) -> Result<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('cloud_ai_consent', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now', 'utc')",
+        params![if enabled { "true" } else { "false" }],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -847,7 +902,7 @@ mod tests {
             })
             .expect("Query failed");
 
-        assert_eq!(schema_version, 6, "Schema version must be 6");
+        assert_eq!(schema_version, 7, "Schema version must be 7");
     }
 
     #[test]
@@ -1348,7 +1403,7 @@ mod tests {
             })
             .expect("Query failed");
 
-        assert_eq!(schema_version, 6, "Schema version must be 6");
+        assert_eq!(schema_version, 7, "Schema version must be 7");
 
         // Verify auto_investigate defaults to true
         let auto_investigate = get_auto_investigate(&conn).expect("Failed to get auto_investigate");
@@ -1465,6 +1520,113 @@ mod tests {
         let (_tmp, conn) = get_test_db();
         let auto_investigate = get_auto_investigate(&conn).expect("Failed to get auto_investigate");
         assert!(auto_investigate, "auto_investigate should default to true");
+    }
+
+    // ===== cloud_ai_consent tests (Wave 57) =====
+
+    #[test]
+    fn test_fresh_db_defaults_cloud_consent_to_false() {
+        let (_tmp, conn) = get_test_db();
+        let consent = get_cloud_ai_consent(&conn).expect("Failed to get cloud consent");
+        assert!(
+            !consent,
+            "fresh installation must default cloud_ai_consent to false"
+        );
+    }
+
+    #[test]
+    fn test_existing_db_migration_defaults_cloud_consent_to_false() {
+        // Simulate an existing installation at schema version 6 without
+        // cloud_ai_consent, then reopen so migration 7 runs.
+        let temp_file = NamedTempFile::new().expect("Failed to create temp file");
+        let mut conn = open_connection_at(temp_file.path()).expect("Failed to open test db");
+
+        // Pretend the settings table predates migration 7 by removing the row.
+        conn.execute("DELETE FROM settings WHERE key = 'cloud_ai_consent'", [])
+            .ok();
+        conn.execute("DELETE FROM schema_migrations WHERE version = 7", [])
+            .unwrap();
+
+        drop(conn);
+        let conn = open_connection_at(temp_file.path()).expect("Failed to reopen test db");
+
+        let consent = get_cloud_ai_consent(&conn).expect("Failed to get cloud consent");
+        assert!(
+            !consent,
+            "existing installation must default cloud_ai_consent to false after migration"
+        );
+    }
+
+    #[test]
+    fn test_legacy_auto_investigate_true_does_not_grant_cloud_consent() {
+        let (_tmp, conn) = get_test_db();
+        set_auto_investigate(&conn, true).expect("Failed to set auto_investigate");
+
+        // auto_investigate = true must never imply cloud consent.
+        let consent = get_cloud_ai_consent(&conn).expect("Failed to get cloud consent");
+        assert!(
+            !consent,
+            "legacy auto_investigate = true must not grant cloud consent"
+        );
+    }
+
+    #[test]
+    fn test_missing_cloud_consent_setting_fails_closed() {
+        let (_tmp, conn) = get_test_db();
+        // Explicitly delete the row so the lookup fails closed.
+        conn.execute("DELETE FROM settings WHERE key = 'cloud_ai_consent'", [])
+            .expect("delete failed");
+        let consent = get_cloud_ai_consent(&conn).expect("lookup must not error");
+        assert!(
+            !consent,
+            "missing consent setting must fail closed (false), not allow transmission"
+        );
+    }
+
+    #[test]
+    fn test_cloud_consent_persists_across_reopens() {
+        let temp_file = NamedTempFile::new().expect("Failed to create temp file");
+        {
+            let conn = open_connection_at(temp_file.path()).expect("Failed to open test db");
+            set_cloud_ai_consent(&conn, true).expect("Failed to enable consent");
+        }
+        let conn = open_connection_at(temp_file.path()).expect("Failed to reopen test db");
+        let consent = get_cloud_ai_consent(&conn).expect("Failed to get consent");
+        assert!(consent, "consent must persist across connection reopen");
+
+        // And disabling also persists.
+        set_cloud_ai_consent(&conn, false).expect("Failed to disable consent");
+        drop(conn);
+        let conn2 = open_connection_at(temp_file.path()).expect("Failed to reopen test db");
+        let consent2 = get_cloud_ai_consent(&conn2).expect("Failed to get consent");
+        assert!(!consent2, "consent revocation must persist across reopen");
+    }
+
+    #[test]
+    fn test_cloud_consent_is_independent_from_auto_investigate() {
+        let (_tmp, conn) = get_test_db();
+
+        // Enabling auto_investigate must not enable consent.
+        set_auto_investigate(&conn, true).expect("set auto");
+        assert!(
+            !get_cloud_ai_consent(&conn).expect("get consent"),
+            "auto_investigate must not enable cloud consent"
+        );
+
+        // Disabling consent must not disable auto_investigate.
+        set_cloud_ai_consent(&conn, false).expect("set consent false");
+        assert!(
+            get_auto_investigate(&conn).expect("get auto"),
+            "disabling cloud consent must not disable auto_investigate"
+        );
+
+        // Enabling consent must not enable auto_investigate.
+        set_auto_investigate(&conn, false).expect("set auto false");
+        set_cloud_ai_consent(&conn, true).expect("set consent true");
+        assert!(
+            !get_auto_investigate(&conn).expect("get auto"),
+            "enabling cloud consent must not enable auto_investigate"
+        );
     }
 
     #[test]
@@ -1683,7 +1845,7 @@ mod tests {
             })
             .expect("Query failed");
         assert_eq!(
-            schema_version, 6,
+            schema_version, 7,
             "Schema version should be 6 after migrations (v3, v4, v5, v6)"
         );
 
@@ -1829,7 +1991,7 @@ mod tests {
             })
             .expect("Query failed");
         assert_eq!(
-            schema_version, 6,
+            schema_version, 7,
             "Schema version should be 6 after migrations v5 and v6"
         );
 
@@ -2221,7 +2383,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(version1, 6, "Version should be 6 after first migration");
+        assert_eq!(version1, 7, "Version should be 7 after first migration");
         drop(conn1);
 
         // Second open should not re-migrate (idempotent)
@@ -2231,7 +2393,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(version2, 6, "Version should still be 6 after second open");
+        assert_eq!(version2, 7, "Version should still be 7 after second open");
 
         // Data should still be intact
         let count: i64 = conn2
@@ -2620,7 +2782,7 @@ mod tests {
             })
             .expect("Query failed");
         assert_eq!(
-            schema_version, 6,
+            schema_version, 7,
             "Schema version should be 6 (v3, v4, v5, v6)"
         );
 
