@@ -52,17 +52,31 @@ function killVite() {
   }
 }
 
-// Poll the dev server until it accepts connections.
+// Poll the dev server until it accepts connections and responds successfully.
 // Uses `localhost` (not `127.0.0.1`) so Windows tries both IPv4 (127.0.0.1)
 // and IPv6 ([::1]), matching Vite's host: false / all-interface binding.
+// Only accepts 2xx/3xx responses to avoid false positives from unrelated servers.
 const waitForReady = () => {
   return new Promise((resolve, reject) => {
     const start = Date.now();
     const attempt = () => {
       const req = http
         .get(`http://localhost:${PORT}/`, (res) => {
-          // Any HTTP response (even 404) means the server is accepting connections.
-          resolve();
+          // Only accept successful HTTP responses (2xx/3xx), not 404/500 from unrelated servers.
+          if (res.statusCode >= 200 && res.statusCode < 400) {
+            resolve();
+          } else {
+            // Server responded but with an error status - keep waiting.
+            if (Date.now() - start > READY_TIMEOUT_MS) {
+              reject(
+                new Error(
+                  `Timed out after ${READY_TIMEOUT_MS / 1000}s waiting for Vite dev server on port ${PORT} (last status: ${res.statusCode})`
+                )
+              );
+            } else {
+              setTimeout(attempt, POLL_INTERVAL_MS);
+            }
+          }
         })
         .on("error", () => {
           if (Date.now() - start > READY_TIMEOUT_MS) {
