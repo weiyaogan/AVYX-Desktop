@@ -555,7 +555,7 @@ pub async fn process_one_investigation(
         };
         // If no row was updated, the queue item is cancelled or terminal —
         // do not proceed with the investigation.
-        if affected == 0 {
+        if affected == 0usize {
             return 0;
         }
         // Cancellation may have arrived between the claim and starting work.
