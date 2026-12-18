@@ -300,6 +300,8 @@ pub fn parse_event_xml(xml: &str, default_channel: &str) -> ParsedEvent {
                     }
                     "EventID" => {
                         parsed.event_id = text.parse().unwrap_or(-1);
+                        // -1 is an explicit sentinel meaning "unknown event ID";
+                        // Windows Event IDs are always positive (1–65535).
                     }
                     "Level" => {
                         parsed.level = text.parse().unwrap_or(4);

@@ -19,7 +19,7 @@ AVYX is a native Windows desktop application built with **Tauri v2**, **Rust**, 
 
 - **Operating System**: Windows 10 (version 1809 or higher) or Windows 11 (64-bit x64).
 - **Runtime Component**: Microsoft Edge WebView2 Runtime (pre-installed on modern Windows 10 and all Windows 11 systems).
-- **Network**: Internet connection required only for formulating AI investigation reports via Gemini API. Core event log monitoring and local SQLite persistence function completely offline.
+- **Network**: Internet connection required only for formulating AI investigation reports via NVIDIA API. Core event log monitoring and local SQLite persistence function completely offline.
 
 ---
 

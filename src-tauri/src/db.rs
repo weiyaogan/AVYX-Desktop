@@ -368,7 +368,7 @@ fn apply_migrations(conn: &Connection) -> Result<()> {
     // Windows Event IDs are always positive (1–65535), so `-1` is an explicit
     // out-of-band sentinel meaning "unknown event type". Migration v5 previously
     // set legacy events' event_id to 0, which collides with the monitor's XML
-    // parser default (monitor.rs:302: `text.parse().unwrap_or(0)`) for missing
+    // parser default (monitor.rs:302: `text.parse().unwrap_or(-1)`) for missing
     // or unparseable EventID elements. That ambiguity caused unrelated events
     // (legacy migrated and malformed-ingested) to be fingerprinted together
     // under (channel, provider_name, 0, source), merging distinct incidents
